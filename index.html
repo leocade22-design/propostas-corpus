@@ -7772,6 +7772,8 @@ function mesmoValor(col,a,b){
     const x=numeroPlanilha(a), y=numeroPlanilha(b);
     if(isFinite(x)&&isFinite(y)) return Math.abs(x-y)<0.0001;
   }
+  // Nome que sai em MAIÚSCULAS na planilha: "Lodo de ETE" e "LODO DE ETE" são o mesmo
+  if(col.semCaixa) return txt(a).toUpperCase()===txt(b).toUpperCase();
   return txt(a)===txt(b);
 }
 
@@ -7892,16 +7894,28 @@ function gravarBaseAtomico(chaveLS,valor,aplicar){
   marcarSuja(chaveLS);
 }
 function aplicarPlano(parte,plano){
+  if(parte.especial) return parte.aplicar(plano);
   const lista=parte.ler();
   const porChave=new Map();
   lista.forEach((r,i)=>{ const k=parte.chaveDe(r); if(k&&!porChave.has(k)) porChave.set(k,i); });
   plano.mudados.forEach(m=>{
     const i=porChave.get(m.chave);
-    if(i!==undefined) lista[i]=Object.assign({},lista[i],m.campos);
+    if(i===undefined) return;
+    // A grafia gravada vence a da planilha quando só muda maiúscula/minúscula:
+    // o vínculo de custo procura o nome exato.
+    const campos=Object.assign({},m.campos);
+    parte.colunas.forEach(c=>{ if(c.semCaixa&&campos[c.k]!==undefined&&mesmoValor(c,campos[c.k],lista[i][c.k])) delete campos[c.k]; });
+    lista[i]=Object.assign({},lista[i],campos);
   });
   plano.novos.forEach(n=>{ lista.push(parte.novo?parte.novo(n.campos):Object.assign({},n.campos)); });
   const fora=new Set(plano.excluir.map(x=>x.chave));
-  parte.gravar(lista.filter(r=>!fora.has(parte.chaveDe(r))));
+  parte.gravar(lista.filter(r=>!fora.has(parte.chaveDe(r))),{excluidos:plano.excluir});
+}
+// A grafia que já existe na tabela, se houver: "LODO DE ETE" vira o "Lodo de ETE" gravado.
+function nomeDeResiduoExistente(r){
+  const t=txt(r);
+  const achado=(dest.precos||[]).find(p=>normCol(p.r)===normCol(t));
+  return achado?achado.r:t;
 }
 
 /* ---- Repintar o que mudou de lugar ----
@@ -7951,20 +7965,29 @@ const BASES_PLANILHA=[
   id:"destinadores", rotulo:"Destinadores (custos)", dono:"vai e volta do parceiro de destinação",
   dica:"O que cada parceiro cobra da Corpus por resíduo. Fundir por planilha NÃO "
       +"desfaz os vínculos nem as junções de nomenclatura que você já fez.",
+  /* A lista longa, um preço por linha. Na Matriz ela vai ESCONDIDA ("Lista de
+     preços (app)"): quem trabalha é o Comparativo. Continua voltando — é o
+     formato que o parceiro manda e o dos arquivos antigos (aba "Destinadores"
+     com estas colunas, reconhecida pelas colunas). Os nomes saem em maiúsculas
+     e voltam sem trocar a grafia gravada: o vínculo de custo usa o nome exato. */
   partes:[{
-    aba:"Destinadores", arquivo:"destinadores-corpus", rotuloChave:"DESTINADOR e TIPO DE RESÍDUO",
+    aba:"Lista de preços (app)", arquivo:"destinadores-corpus", rotuloChave:"DESTINADOR e TIPO DE RESÍDUO",
+    oculta:true, congelarCols:1,
     colunas:[
-      {t:"DESTINADOR", k:"d", exigida:true},
-      {t:"CLASSE", k:"cl"},
-      {t:"TIPO DE RESÍDUO", k:"r", exigida:true, apelidos:["RESÍDUO"], prefixos:["TIPO DE RESÍDUO"]},
-      {t:"VALOR UNIT. (R$)", k:"v", exigida:true, num:true, apelidos:["VALOR UNIT","VALOR"], prefixos:["VALOR UNIT"]},
-      {t:"UNID.", k:"u", unid:true, apelidos:["UNID","UNIDADE"]}
+      {t:"DESTINADOR", k:"d", exigida:true, semCaixa:true, maiusculas:true, larg:24},
+      {t:"CLASSE", k:"cl", tipo:"centro", larg:12},
+      {t:"TIPO DE RESÍDUO", k:"r", exigida:true, apelidos:["RESÍDUO"], prefixos:["TIPO DE RESÍDUO"], semCaixa:true, maiusculas:true, larg:48},
+      {t:"VALOR UNIT. (R$)", k:"v", exigida:true, num:true, apelidos:["VALOR UNIT","VALOR"], prefixos:["VALOR UNIT"], larg:16},
+      {t:"UNID.", k:"u", unid:true, apelidos:["UNID","UNIDADE"], tipo:"centro", larg:9}
     ],
+    ordenar:(a,b)=>String(a.d).localeCompare(String(b.d),"pt-BR")||String(a.cl).localeCompare(String(b.cl),"pt-BR")
+                  ||String(a.r).localeCompare(String(b.r),"pt-BR"),
     chaveDe:r=>(normCol(r.d)&&normCol(r.r))?normCol(r.d)+"|"+normCol(r.r):"",
     ler:()=>(dest.precos||[]).map(p=>({d:p.d||"",cl:p.cl||"",r:p.r||"",
                                        v:(p.v===undefined?"":p.v),u:p.u||""})),
     novo:campos=>Object.assign({d:"",cl:"",r:"",v:0,u:""},campos,
-                               {u:String(campos.u||"").toUpperCase()}),
+                               {d:nomeDoDestinador(campos.d), r:nomeDeResiduoExistente(campos.r),
+                                u:String(campos.u||"").toUpperCase()}),
     gravar(lista){
       const limpa=lista.map(p=>({d:p.d,cl:p.cl||"",r:p.r,v:Number(p.v)||0,
                                  u:String(p.u||"").toUpperCase()}));
@@ -7980,18 +8003,25 @@ const BASES_PLANILHA=[
    preenchida. Mora dentro da tabela de custos (dest.cadastro), e por isso
    viaja junto com ela no backup e na Matriz sem chave nova. */
 {
-  id:"cadastroDest", rotulo:"Cadastro de destinadores", dono:"consulta: CNPJ, endereço e código IEMA",
-  dica:"Uma linha por destinador. A lista sai com todos os que têm custo na tabela.",
+  id:"cadastroDest", rotulo:"Destinadores (cadastro)", dono:"CNPJ, endereço e código IEMA",
+  dica:"Uma linha por destinador. EXCLUIR = SIM apaga o destinador e todos os preços dele.",
   partes:[{
-    aba:"Cadastro de destinadores", rotuloChave:"DESTINADOR",
+    aba:"Destinadores", abasAntigas:["Cadastro de destinadores"], rotuloChave:"DESTINADOR",
     colunas:[
-      {t:"DESTINADOR", k:"d", exigida:true},
-      {t:"CNPJ", k:"cnpj", apelidos:["CNPJ / CPF","CPF"]},
-      {t:"ENDEREÇO", k:"end", apelidos:["ENDERECO"]},
-      {t:"CÓDIGO IEMA", k:"iema", apelidos:["IEMA","CODIGO IEMA","CÓDIGO NO IEMA"]},
-      {t:"RESÍDUOS NA TABELA", k:"n", info:true, num:true, geral:true}
+      {t:"DESTINADOR", k:"d", exigida:true, semCaixa:true, larg:28},
+      {t:"CNPJ", k:"cnpj", apelidos:["CNPJ / CPF","CPF"], tipo:"centro", larg:20},
+      {t:"ENDEREÇO", k:"end", apelidos:["ENDERECO"], tipo:"longo", larg:50},
+      {t:"CÓDIGO IEMA", k:"iema", apelidos:["IEMA","CODIGO IEMA","CÓDIGO NO IEMA"], tipo:"centro", larg:16},
+      {t:"RESÍDUOS NA TABELA", k:"n", info:true, num:true, geral:true, tipo:"centro", larg:13}
     ],
+    ordenar:(a,b)=>String(a.d).localeCompare(String(b.d),"pt-BR"),
     chaveDe:r=>normCol(r.d),
+    avisos(plano){
+      return plano.excluir.map(x=>{
+        const n=(dest.precos||[]).filter(p=>normCol(p.d)===normCol(x.atual.d)).length;
+        return "Destinadores: excluir "+x.atual.d+" apaga também "+n+" preço(s) dele.";
+      });
+    },
     ler(){
       const cad=dest.cadastro||{};
       const nomes=[...new Set(parceirosOrdenados().concat(Object.keys(cad)))];
@@ -8001,7 +8031,7 @@ const BASES_PLANILHA=[
                 n:(dest.precos||[]).filter(p=>p.d===d).length};
       });
     },
-    gravar(lista){
+    gravar(lista,info){
       const canon={};
       parceirosOrdenados().forEach(d=>{ canon[normCol(d)]=d; });
       Object.keys(dest.cadastro||{}).forEach(d=>{ canon[normCol(d)]=d; });
@@ -8011,9 +8041,16 @@ const BASES_PLANILHA=[
         if(!nome) return;
         const o={};
         ["cnpj","end","iema"].forEach(k=>{ if(txt(l[k])) o[k]=txt(l[k]); });
-        if(Object.keys(o).length) novo[nome]=o;
+        // Destinador novo, ainda sem preço, fica mesmo sem dado: vira coluna no Comparativo
+        const temPreco=(dest.precos||[]).some(p=>normCol(p.d)===normCol(nome));
+        if(Object.keys(o).length||!temPreco) novo[nome]=o;
       });
-      gravarBaseAtomico(LS_DEST,Object.assign({},dest,{cadastro:novo}),()=>{ dest.cadastro=novo; });
+      // EXCLUIR = SIM: o destinador sai com todos os preços (senão voltaria pela tabela)
+      const fora=new Set(((info&&info.excluidos)||[]).map(x=>normCol(x.atual.d)));
+      const precosNovos=(dest.precos||[]).filter(p=>!fora.has(normCol(p.d)));
+      const ordem=(dest.ordem||[]).filter(d=>!fora.has(normCol(d)));
+      gravarBaseAtomico(LS_DEST,Object.assign({},dest,{cadastro:novo,precos:precosNovos,ordem}),
+        ()=>{ dest.cadastro=novo; dest.precos=precosNovos; dest.ordem=ordem; });
     }
   }]
 },
@@ -8642,55 +8679,116 @@ function lerAbaBackup(linhas){
 /* ---- Escrever .xlsx ----
    O mínimo que o Excel, o LibreOffice e o Google Planilhas abrem sem pedir pra
    "reparar": texto como inlineStr (sem tabela de texto compartilhado), número
-   como número. Coluna de texto vai formatada como "@" inteira, não só nas
-   células escritas: assim o CNPJ ou o CEP que a pessoa digitar numa linha nova
-   também não perde o zero da frente.
+   como número.
 
-   Estilos (o número é o índice em cellXfs):
-   0 geral · 1 cabeçalho VERDE — coluna que o app lê na volta · 2 dinheiro 0,00
-   3 texto (@) · 4 texto com quebra · 5 cabeçalho CINZA — o app ignora
-   6 data dd/mm/aaaa · 7 título · 8 nota em itálico · 9 dinheiro em negrito
+   Os estilos são montados sob medida e registrados aqui: cada combinação
+   (formato, fonte, fundo, borda, alinhamento) ganha um índice na primeira vez
+   que aparece. Assim cada aba alinha texto à esquerda, valores à direita e
+   códigos no centro, com quebra só nas colunas de texto longo, sem uma tabela
+   fixa de estilos que precisasse prever todas as combinações.
 
-   A cor do cabeçalho é a regra da planilha inteira: verde volta pro app,
-   cinza é só pra ler. A linha 1 nasce cinza depois da última coluna, então a
+   A cor do cabeçalho é a regra da planilha inteira: VERDE volta pro app,
+   CINZA é só pra ler. A linha 1 nasce cinza depois da última coluna, então a
    coluna que a pessoa criar por conta própria já aparece como "o app ignora". */
-const XLSX_ESTILOS='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
-  '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
-  '<numFmts count="1"><numFmt numFmtId="164" formatCode="dd/mm/yyyy"/></numFmts>'+
-  '<fonts count="6">'+
-  '<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>'+
-  '<font><b/><sz val="11"/><color rgb="FF1E6B3A"/><name val="Calibri"/><family val="2"/></font>'+
-  '<font><b/><sz val="11"/><color rgb="FF595959"/><name val="Calibri"/><family val="2"/></font>'+
-  '<font><b/><sz val="14"/><color rgb="FF1E6B3A"/><name val="Calibri"/><family val="2"/></font>'+
-  '<font><i/><sz val="10"/><color rgb="FF7F7F7F"/><name val="Calibri"/><family val="2"/></font>'+
-  '<font><b/><sz val="11"/><name val="Calibri"/><family val="2"/></font>'+
-  '</fonts>'+
-  '<fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'+
-  '<fill><patternFill patternType="solid"><fgColor rgb="FFE2EFD9"/><bgColor indexed="64"/></patternFill></fill>'+
-  '<fill><patternFill patternType="solid"><fgColor rgb="FFEDEDED"/><bgColor indexed="64"/></patternFill></fill></fills>'+
-  '<borders count="3"><border><left/><right/><top/><bottom/><diagonal/></border>'+
-  '<border><left/><right/><top/><bottom style="thin"><color rgb="FF1E6B3A"/></bottom><diagonal/></border>'+
-  '<border><left/><right/><top/><bottom style="thin"><color rgb="FFA6A6A6"/></bottom><diagonal/></border></borders>'+
-  '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'+
-  '<cellXfs count="10">'+
-  '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'+
-  '<xf numFmtId="49" fontId="1" fillId="2" borderId="1" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'+
-  '<xf numFmtId="4" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'+
-  '<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'+
-  '<xf numFmtId="49" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1">'+
-  '<alignment vertical="top" wrapText="1"/></xf>'+
-  '<xf numFmtId="49" fontId="2" fillId="3" borderId="2" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"/></xf>'+
-  '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>'+
-  '<xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/>'+
-  '<xf numFmtId="0" fontId="4" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'+
-  '<xf numFmtId="4" fontId="5" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/>'+
-  '</cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'+
-  // dxf 0: o destaque do menor custo no Comparativo
-  '<dxfs count="1"><dxf><font><b/><color rgb="FF1E6B3A"/></font>'+
-  '<fill><patternFill patternType="solid"><fgColor rgb="FFC6E0B4"/><bgColor rgb="FFC6E0B4"/></patternFill></fill></dxf></dxfs>'+
-  '</styleSheet>';
-const ESTILO={geral:0,cabVerde:1,dinheiro:2,texto:3,quebra:4,cabCinza:5,data:6,titulo:7,nota:8,dinheiroForte:9};
+const REG_XLSX={
+  fontes:['<font><sz val="11"/><name val="Calibri"/><family val="2"/></font>'],
+  fundos:['<fill><patternFill patternType="none"/></fill>','<fill><patternFill patternType="gray125"/></fill>'],
+  bordas:['<border><left/><right/><top/><bottom/><diagonal/></border>'],
+  formatos:[], xfs:['<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>'],
+  indice:new Map([["{}",0]]), dxfs:[], dxfIndice:new Map()
+};
+function registrarXlsx(lista,xml){ let i=lista.indexOf(xml); if(i<0){ lista.push(xml); i=lista.length-1; } return i; }
+function fonteXlsx(d){
+  return '<font>'+(d.negrito?'<b/>':'')+(d.italico?'<i/>':'')+(d.riscado?'<strike/>':'')+
+    '<sz val="'+(d.tam||11)+'"/>'+(d.cor?'<color rgb="FF'+d.cor+'"/>':'')+'<name val="Calibri"/><family val="2"/></font>';
+}
+/* d: fmt (código ou id embutido) · negrito · italico · riscado · cor · tam ·
+   fundo · borda (cor da linha de baixo) · h (left|center|right) · v · quebra */
+function estiloXlsx(d){
+  d=d||{};
+  const chave=JSON.stringify(d);
+  if(REG_XLSX.indice.has(chave)) return REG_XLSX.indice.get(chave);
+  const temFonte=d.negrito||d.italico||d.riscado||d.cor||d.tam;
+  const fontId=temFonte?registrarXlsx(REG_XLSX.fontes,fonteXlsx(d)):0;
+  const fillId=d.fundo?registrarXlsx(REG_XLSX.fundos,'<fill><patternFill patternType="solid"><fgColor rgb="FF'+d.fundo+
+    '"/><bgColor indexed="64"/></patternFill></fill>'):0;
+  const borderId=d.borda?registrarXlsx(REG_XLSX.bordas,'<border><left/><right/><top/><bottom style="thin"><color rgb="FF'+
+    d.borda+'"/></bottom><diagonal/></border>'):0;
+  let numFmtId=0;
+  if(typeof d.fmt==="number") numFmtId=d.fmt;
+  else if(d.fmt) numFmtId=164+registrarXlsx(REG_XLSX.formatos,d.fmt);
+  const al=(d.h||d.v||d.quebra)?'<alignment'+(d.h?' horizontal="'+d.h+'"':'')+(d.v?' vertical="'+d.v+'"':'')+
+    (d.quebra?' wrapText="1"':'')+'/>':'';
+  const xf='<xf numFmtId="'+numFmtId+'" fontId="'+fontId+'" fillId="'+fillId+'" borderId="'+borderId+'" xfId="0"'+
+    (numFmtId?' applyNumberFormat="1"':'')+(fontId?' applyFont="1"':'')+(fillId?' applyFill="1"':'')+
+    (borderId?' applyBorder="1"':'')+(al?' applyAlignment="1">'+al+'</xf>':'/>');
+  REG_XLSX.xfs.push(xf);
+  const i=REG_XLSX.xfs.length-1;
+  REG_XLSX.indice.set(chave,i);
+  return i;
+}
+// Formatação condicional: fonte e/ou fundo
+function dxfXlsx(d){
+  const chave=JSON.stringify(d);
+  if(REG_XLSX.dxfIndice.has(chave)) return REG_XLSX.dxfIndice.get(chave);
+  const fonte=(d.negrito||d.italico||d.cor)?'<font>'+(d.negrito?'<b/>':'')+(d.italico?'<i/>':'')+
+    (d.cor?'<color rgb="FF'+d.cor+'"/>':'')+'</font>':'';
+  const fundo=d.fundo?'<fill><patternFill patternType="solid"><fgColor rgb="FF'+d.fundo+'"/><bgColor rgb="FF'+d.fundo+
+    '"/></patternFill></fill>':'';
+  REG_XLSX.dxfs.push('<dxf>'+fonte+fundo+'</dxf>');
+  const i=REG_XLSX.dxfs.length-1;
+  REG_XLSX.dxfIndice.set(chave,i);
+  return i;
+}
+function estilosXlsxXml(){
+  const R=REG_XLSX;
+  return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'+
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+
+    (R.formatos.length?'<numFmts count="'+R.formatos.length+'">'+R.formatos.map((f,i)=>'<numFmt numFmtId="'+(164+i)+
+      '" formatCode="'+xmlTexto(f)+'"/>').join("")+'</numFmts>':'')+
+    '<fonts count="'+R.fontes.length+'">'+R.fontes.join("")+'</fonts>'+
+    '<fills count="'+R.fundos.length+'">'+R.fundos.join("")+'</fills>'+
+    '<borders count="'+R.bordas.length+'">'+R.bordas.join("")+'</borders>'+
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'+
+    '<cellXfs count="'+R.xfs.length+'">'+R.xfs.join("")+'</cellXfs>'+
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>'+
+    '<dxfs count="'+R.dxfs.length+'">'+R.dxfs.join("")+'</dxfs></styleSheet>';
+}
+const COR={verde:"1E6B3A",verdeClaro:"E2EFD9",cinzaTexto:"595959",cinzaClaro:"EDEDED",zebra:"F7F7F7",
+           grupo:"F3F8EF",destaque:"C6E0B4",notaCinza:"7F7F7F"};
+const MOEDA='"R$" #,##0.00';
 const COR_ABA_DADO="1E6B3A", COR_ABA_CONSULTA="8C8C8C";
+const ESTILO={
+  geral:estiloXlsx({}),
+  cabVerde:estiloXlsx({fmt:49,negrito:true,cor:COR.verde,fundo:COR.verdeClaro,borda:COR.verde,h:"center",v:"center",quebra:true}),
+  cabCinza:estiloXlsx({fmt:49,negrito:true,cor:COR.cinzaTexto,fundo:COR.cinzaClaro,borda:"A6A6A6",h:"center",v:"center",quebra:true}),
+  dinheiro:estiloXlsx({fmt:MOEDA,h:"right",v:"center"}),
+  texto:estiloXlsx({fmt:49,h:"left",v:"center"}),
+  quebra:estiloXlsx({fmt:49,h:"left",v:"center",quebra:true}),
+  data:estiloXlsx({fmt:"dd/mm/yyyy",h:"center",v:"center"}),
+  titulo:estiloXlsx({negrito:true,tam:14,cor:COR.verde}),
+  nota:estiloXlsx({italico:true,tam:10,cor:COR.notaCinza,v:"top",quebra:true}),
+  dinheiroForte:estiloXlsx({fmt:MOEDA,negrito:true,h:"right",v:"center"}),
+  secao:estiloXlsx({fmt:49,negrito:true,cor:COR.verde,fundo:COR.verdeClaro})
+};
+/* O estilo de uma célula de dado, pelo tipo da coluna:
+   texto (à esquerda) · longo (à esquerda, com quebra) · moeda e numero (à
+   direita) · centro (códigos, unidade, classe, OCULTO, EXCLUIR) · data. */
+function estiloDado(tipo,extra){
+  extra=extra||{};
+  const d={v:"center"};
+  if(tipo==="moeda"){ d.fmt=MOEDA; d.h="right"; }
+  else if(tipo==="numero"){ d.h="right"; }
+  else if(tipo==="data"){ d.fmt="dd/mm/yyyy"; d.h="center"; }
+  else if(tipo==="centro"){ d.fmt=49; d.h="center"; }
+  else if(tipo==="longo"){ d.fmt=49; d.h="left"; d.quebra=true; }
+  else { d.fmt=49; d.h="left"; }
+  if(extra.fundo) d.fundo=extra.fundo;
+  if(extra.negrito) d.negrito=true;
+  if(extra.riscado){ d.riscado=true; d.cor="808080"; }
+  if(extra.italico) d.italico=true;
+  return estiloXlsx(d);
+}
 function xmlTexto(t){
   return String(t??"").replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g,"")
     .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;");
@@ -8702,8 +8800,8 @@ function letraDaColuna(i){
 }
 /* Célula com fórmula leva o resultado já calculado junto (<v>). O Excel
    recalcula ao abrir de qualquer jeito (fullCalcOnLoad), mas quem só olha —
-   a prévia do WhatsApp, o visualizador do celular — mostra o <v>, e sem ele
-   a coluna apareceria vazia. */
+   a prévia do WhatsApp, o visualizador do celular — mostra o <v>. Célula sem
+   valor mas com estilo (a faixa cinza da zebra) sai vazia com o estilo. */
 function celulaXml(ref,c){
   if(!c) return "";
   if(c.f){
@@ -8712,23 +8810,35 @@ function celulaXml(ref,c){
     if(typeof c.v==="number") return '<c r="'+ref+'"'+s+'>'+f+'<v>'+c.v+'</v></c>';
     return '<c r="'+ref+'"'+s+' t="str">'+f+'<v>'+xmlTexto(c.v)+'</v></c>';
   }
-  if(c.v===""||c.v===null||c.v===undefined) return "";
+  if(c.v===""||c.v===null||c.v===undefined) return c.s?'<c r="'+ref+'" s="'+c.s+'"/>':"";
   if(c.num) return '<c r="'+ref+'" s="'+(c.s||0)+'"><v>'+c.v+'</v></c>';
   return '<c r="'+ref+'" t="inlineStr" s="'+(c.s||0)+'"><is><t xml:space="preserve">'+xmlTexto(c.v)+'</t></is></c>';
 }
 /* Uma aba. Opções:
-   larguras, estilos (estilo padrão de cada coluna) · congelar (linhas fixas no
-   topo) e congelarCols · filtro (liga o filtro do Excel no cabeçalho) · cor da
-   guia · estiloCabecalho (estilo das células vazias da linha 1) · condicionais
-   [{sqref, formula}] · selecionada · paisagem (impressão em uma página de largura). */
+   larguras, estilos (estilo padrão de cada coluna), ocultas (índices) ·
+   congelar (linhas fixas) e congelarCols · filtro · cor da guia ·
+   estiloCabecalho (células vazias da linha 1) · alturaCab, alturaLinha ·
+   recolher {de,ate}: colunas agrupadas e recolhidas no botão + ·
+   listas [{sqref, valores, livre}]: listas suspensas (livre = aceita outro texto) ·
+   condicionais [{sqref, formula, dxf}] · selecionada · paisagem. */
 function abaXml(linhas,o){
   o=o||{};
   const nCols=Math.max(1,...linhas.map(l=>l.length));
-  const cols=(o.larguras||[]).map((w,i)=>'<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+w+'" customWidth="1"'+
-    ((o.estilos&&o.estilos[i]!==undefined)?' style="'+o.estilos[i]+'"':'')+'/>').join("");
+  const ocultas=new Set(o.ocultas||[]);
+  const rec=o.recolher;
+  const cols=(o.larguras||[]).map((w,i)=>{
+    const naGrupo=rec&&i>=rec.de&&i<=rec.ate;
+    return '<col min="'+(i+1)+'" max="'+(i+1)+'" width="'+w+'" customWidth="1"'+
+      ((o.estilos&&o.estilos[i]!==undefined)?' style="'+o.estilos[i]+'"':'')+
+      ((ocultas.has(i)||naGrupo)?' hidden="1"':'')+(naGrupo?' outlineLevel="1"':'')+'/>';
+  }).join("")+
+  // a coluna logo depois do grupo guarda o "+" que abre as recolhidas
+  (rec?'<col min="'+(rec.ate+2)+'" max="'+(rec.ate+2)+'" width="9.14" collapsed="1"/>':'');
   const rows=linhas.map((l,r)=>{
     const estilo=(r===0&&o.estiloCabecalho!==undefined)?' s="'+o.estiloCabecalho+'" customFormat="1"':'';
-    return '<row r="'+(r+1)+'"'+estilo+'>'+l.map((c,i)=>celulaXml(letraDaColuna(i)+(r+1),c)).join("")+'</row>';
+    const alt=r===0?o.alturaCab:o.alturaLinha;
+    return '<row r="'+(r+1)+'"'+estilo+(alt?' ht="'+alt+'" customHeight="1"':'')+'>'+
+      l.map((c,i)=>celulaXml(letraDaColuna(i)+(r+1),c)).join("")+'</row>';
   }).join("");
   const fl=o.congelar||0, fc=o.congelarCols||0;
   let pane="";
@@ -8738,12 +8848,18 @@ function abaXml(linhas,o){
     pane='<pane'+(fc?' xSplit="'+fc+'"':'')+(fl?' ySplit="'+fl+'"':'')+' topLeftCell="'+canto+'" activePane="'+ativo+'" state="frozen"/>'+
          '<selection pane="'+ativo+'" activeCell="'+canto+'" sqref="'+canto+'"/>';
   }
-  const pr=(o.cor||o.paisagem)
-    ?'<sheetPr>'+(o.cor?'<tabColor rgb="FF'+o.cor+'"/>':'')+(o.paisagem?'<pageSetUpPr fitToPage="1"/>':'')+'</sheetPr>':'';
+  const pr=(o.cor||o.paisagem||rec)
+    ?'<sheetPr>'+(o.cor?'<tabColor rgb="FF'+o.cor+'"/>':'')+(rec?'<outlinePr summaryRight="1"/>':'')+
+      (o.paisagem?'<pageSetUpPr fitToPage="1"/>':'')+'</sheetPr>':'';
   const filtro=o.filtro?'<autoFilter ref="A1:'+letraDaColuna(nCols-1)+Math.max(1,linhas.length)+'"/>':'';
   const cond=(o.condicionais||[]).map((c,i)=>'<conditionalFormatting sqref="'+c.sqref+'">'+
-    '<cfRule type="expression" dxfId="0" priority="'+(i+1)+'"><formula>'+xmlTexto(c.formula)+'</formula></cfRule>'+
-    '</conditionalFormatting>').join("");
+    '<cfRule type="expression" dxfId="'+(c.dxf===undefined?dxfXlsx({negrito:true,cor:COR.verde,fundo:COR.destaque}):c.dxf)+
+    '" priority="'+(i+1)+'"><formula>'+xmlTexto(c.formula)+'</formula></cfRule></conditionalFormatting>').join("");
+  const listas=(o.listas||[]).filter(l=>l.valores&&l.valores.length);
+  const dv=listas.length?'<dataValidations count="'+listas.length+'">'+listas.map(l=>
+    '<dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="'+(l.livre?0:1)+'"'+
+    (l.livre?' errorStyle="information"':'')+' sqref="'+l.sqref+'"><formula1>'+
+    xmlTexto('"'+l.valores.join(",")+'"')+'</formula1></dataValidation>').join("")+'</dataValidations>':'';
   const pagina=o.paisagem
     ?'<pageMargins left="0.4" right="0.4" top="0.5" bottom="0.5" header="0.3" footer="0.3"/>'+
      '<pageSetup paperSize="9" orientation="landscape" fitToWidth="1" fitToHeight="0"/>':'';
@@ -8751,8 +8867,8 @@ function abaXml(linhas,o){
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '+
     'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'+pr+
     '<sheetViews><sheetView workbookViewId="0"'+(o.selecionada?' tabSelected="1"':'')+'>'+pane+'</sheetView></sheetViews>'+
-    '<sheetFormatPr defaultRowHeight="15"/>'+(cols?'<cols>'+cols+'</cols>':'')+
-    '<sheetData>'+rows+'</sheetData>'+filtro+cond+pagina+'</worksheet>';
+    '<sheetFormatPr defaultRowHeight="15"'+(rec?' outlineLevelCol="1"':'')+'/>'+(cols?'<cols>'+cols+'</cols>':'')+
+    '<sheetData>'+rows+'</sheetData>'+filtro+cond+dv+pagina+'</worksheet>';
 }
 // A aba pronta pra entrar no arquivo. O filtro precisa de um nome definido no
 // workbook (_FilterDatabase), e é por isso que o intervalo dele viaja junto.
@@ -8795,7 +8911,8 @@ async function montarXlsx(abas,opc){
     abas.map((a,i)=>'<Relationship Id="rId'+(i+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join("")+
     '<Relationship Id="rId'+(abas.length+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'+
     '</Relationships>');
-  zip.file("xl/styles.xml",XLSX_ESTILOS);
+  // Os estilos saem DEPOIS das abas: só aí todos já foram registrados.
+  zip.file("xl/styles.xml",estilosXlsxXml());
   abas.forEach((a,i)=>zip.file("xl/worksheets/sheet"+(i+1)+".xml",a.xml));
   return zip.generateAsync({type:"blob",compression:"DEFLATE",
     mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
@@ -8811,36 +8928,77 @@ function serialDaData(v){
   if(!m) return null;
   return (Date.UTC(+m[1],+m[2]-1,+m[3])-Date.UTC(1899,11,30))/86400000;
 }
-function celulaDeSaida(c,v,larg,i){
-  if(v===undefined||v===null||v==="") return null;
-  if(c.data){ const n=serialDaData(v); if(n!==null) return {v:n,num:true,s:ESTILO.data}; }
+// O tipo visual de uma coluna (alinhamento e formato), pela descrição dela.
+function tipoDaColuna(c){
+  if(c.tipo) return c.tipo;
+  if(c.data) return "data";
+  if(c.dinheiro||(c.num&&!c.geral)) return "moeda";
+  if(c.numTexto||c.geral) return "numero";
+  return "texto";
+}
+function celulaDeSaida(c,v,larg,i,extra){
+  const tipo=tipoDaColuna(c);
+  if(v===undefined||v===null||v===""){
+    return (extra&&(extra.fundo||extra.riscado))?{v:"",s:estiloDado(tipo,extra)}:null;
+  }
+  if(c.data){ const n=serialDaData(v); if(n!==null) return {v:n,num:true,s:estiloDado("data",extra)}; }
   if(ehNumerica(c)){
     // Preço vai como NÚMERO: dá pra somar, ordenar e aplicar reajuste com
     // fórmula no Excel. O que não for número (raro) segue como texto.
     const n=c.num?Number(v):(/\d/.test(String(v))?numeroPlanilha(v):NaN);
-    if(isFinite(n)) return {v:n,num:true,s:(c.numTexto||c.geral)?ESTILO.geral:ESTILO.dinheiro};
+    if(isFinite(n)) return {v:n,num:true,s:estiloDado(tipo==="moeda"||tipo==="numero"?tipo:"numero",extra)};
   }
   let t=String(v);
   if(c.unid) t=unidadePadrao(t);
-  larg[i]=Math.min(60,Math.max(larg[i],...t.split("\n").map(x=>x.length+2)));
-  return {v:t,s:t.includes("\n")?ESTILO.quebra:ESTILO.texto};
+  if(!c.larg) larg[i]=Math.min(60,Math.max(larg[i],...t.split("\n").map(x=>x.length+2)));
+  return {v:t,s:estiloDado(tipo==="moeda"||tipo==="numero"||tipo==="data"?"texto":tipo,extra)};
 }
-function estiloDaColuna(c){
-  if(c.data) return ESTILO.data;
-  return ehNumerica(c)?((c.numTexto||c.geral)?ESTILO.geral:ESTILO.dinheiro):ESTILO.texto;
+/* Altura igual em todas as linhas da aba: uma, duas ou três linhas, conforme
+   o texto mais comprido das colunas que quebram. */
+function alturaDasLinhas(linhas,larg,colunas){
+  let max=1;
+  linhas.forEach(l=>l.forEach((c,i)=>{
+    if(!c||c.v===undefined||c.v===null||c.num) return;
+    const col=colunas[i];
+    if(!col||tipoDaColuna(col)!=="longo") return;
+    const porLinha=Math.max(8,(larg[i]||20)*1.1);
+    const n=String(c.v).split("\n").reduce((s,x)=>s+Math.max(1,Math.ceil(x.length/porLinha)),0);
+    max=Math.max(max,n);
+  }));
+  max=Math.min(3,max);
+  return max===1?18:max*17;
 }
 function abaDaParte(parte){
-  const titulos=parte.colunas.map(c=>c.t).concat([COL_EXCLUIR]);
-  // cabeçalho vai em negrito, que ocupa mais que o texto comum
-  const larg=titulos.map(t=>Math.max(12,Math.ceil(t.length*1.25)+3));
-  const linhas=[titulos.map((t,i)=>({v:t,s:(parte.colunas[i]&&parte.colunas[i].info)?ESTILO.cabCinza:ESTILO.cabVerde}))];
-  parte.ler().forEach(r=>{
-    linhas.push(parte.colunas.map((c,i)=>celulaDeSaida(c,r[c.k],larg,i)).concat([null]));
+  const cols=parte.colunas.concat([{t:COL_EXCLUIR,k:"__excluir",tipo:"centro",larg:10}]);
+  const larg=cols.map(c=>c.larg||Math.max(12,Math.ceil(c.t.length*1.1)+3));
+  const cab=cols.map(c=>({v:c.t,s:c.info?ESTILO.cabCinza:ESTILO.cabVerde}));
+  const dados=(parte.ler()||[]).slice();
+  if(parte.ordenar) dados.sort(parte.ordenar);
+  const linhas=[cab];
+  dados.forEach((r,n)=>{
+    const extra=Object.assign({},(n%2===1)?{fundo:COR.zebra}:{},parte.estiloLinha?parte.estiloLinha(r,n,dados):{});
+    linhas.push(cols.map((c,i)=>{
+      if(c.k==="__excluir") return celulaDeSaida(c,r.__excluir||"",larg,i,extra);
+      const ex=(parte.estiloCelula&&parte.estiloCelula(c,r,n,dados))||extra;
+      const v=(c.maiusculas&&typeof r[c.k]==="string")?r[c.k].toUpperCase():r[c.k];
+      return celulaDeSaida(c,v,larg,i,ex);
+    }));
   });
-  return montarAba(parte.aba,linhas,{larguras:larg,congelar:1,congelarCols:parte.congelarCols||0,
-    filtro:true,cor:COR_ABA_DADO,estiloCabecalho:ESTILO.cabCinza,paisagem:true,
-    estilos:parte.colunas.map(estiloDaColuna).concat([ESTILO.texto])});
+  const ultima=Math.max(2,linhas.length);
+  const fim=Math.max(ultima,linhas.length+200);    // as listas valem também pras linhas novas
+  const listas=[];
+  cols.forEach((c,i)=>{
+    const valores=c.k==="__excluir"?["SIM"]:(c.lista||(c.simNao?["SIM"]:null));
+    if(valores) listas.push({sqref:letraDaColuna(i)+"2:"+letraDaColuna(i)+fim,valores,livre:!!c.listaLivre});
+  });
+  const ocultas=cols.map((c,i)=>c.oculta?i:-1).filter(i=>i>=0);
+  return montarAba(parte.aba,linhas,{larguras:larg,congelar:1,congelarCols:parte.congelarCols??1,
+    filtro:true,cor:COR_ABA_DADO,estiloCabecalho:ESTILO.cabCinza,paisagem:true,oculta:!!parte.oculta,
+    alturaCab:34,alturaLinha:alturaDasLinhas(linhas.slice(1),larg,cols),ocultas,listas,
+    condicionais:parte.condicionais?parte.condicionais(linhas.length,cols):[],
+    estilos:cols.map(c=>estiloDado(tipoDaColuna(c)==="moeda"||tipoDaColuna(c)==="numero"?tipoDaColuna(c):tipoDaColuna(c)))});
 }
+
 /* ---- Unidade padrão ----
    "ton", "Tonelada", "T" e "TON" são a mesma coisa, e numa planilha que se
    filtra e se compara isso vira quatro grupos. Nas planilhas sai sempre TON,
@@ -8925,61 +9083,245 @@ function abaDoBackup(pacote){
   return montarAba(ABA_BACKUP,linhas,{larguras:[40],oculta:true});
 }
 
-/* ---- Comparativo: a matriz de custos que se usa no dia a dia ----
-   Uma linha por resíduo e unidade — o mesmo agrupamento da tela de
-   destinadores, então o que o Léo juntou à mão ("ÁGUA PLUVIAL" com "ÁGUA DE
-   CHUVA") sai junto aqui também. Unidade separa linha: R$/TON e R$/M³ não se
-   comparam, e pô-los na mesma linha faria o MÍNIMO escolher pela unidade.
-   As três colunas do fim são fórmula, ligadas à aba Parâmetros: mudar o BDI lá
-   refaz o preço aqui, sem reexportar. */
+/* ---- Comparativo: a tabela de custos de trabalho, e que volta pro app ----
+   Uma linha por resíduo e unidade, uma coluna por destinador. Segue o
+   agrupamento da tela de destinadores, com uma regra que não abre exceção:
+   UMA CÉLULA = UM PREÇO. Se um destinador tem dois nomes no mesmo grupo
+   (o químico e os medicamentos da CTRVV na linha do RSS), cada nome ganha a
+   sua linha — nunca o menor dos dois numa célula só, que escondia qual preço
+   era e dava o "mais barato" errado.
+
+   Na volta: célula mudada é reajuste; célula vazia preenchida cria o resíduo
+   pro destinador; coluna nova cria o destinador; EXCLUIR na célula remove
+   aquele preço; célula vazia não mexe. Qual preço está em cada célula fica
+   anotado na aba escondida (índice abaixo), então ordenar ou filtrar as
+   linhas no Excel não confunde nada. */
 const ABA_COMPARATIVO="Comparativo", ABA_IBAMA="Códigos IBAMA", ABA_PARAMETROS="Parâmetros";
-function abaComparativo(){
-  const parceiros=parceirosOrdenados();
-  const P=parceiros.length;
-  const cab=["RESÍDUO","CLASSE","UNID."].concat(parceiros)
-    .concat(["MENOR CUSTO","MAIS BARATO EM","PREÇO COM BDI","NOMES NA TABELA"]);
-  const larg=cab.map((t,i)=>i===0?34:Math.max(12,Math.ceil(t.length*1.15)+3));
-  const linhas=[cab.map(t=>({v:t,s:ESTILO.cabCinza}))];
-  const c0=3, cMin=c0+P, cOnde=cMin+1, cBdi=cMin+2, cNomes=cMin+3;
-  const L=i=>letraDaColuna(i);
-  const bdiRef=nomeDeAbaNaFormula(ABA_PARAMETROS)+"!$B$2";
+const COLS_CALCULO=["MENOR CUSTO","MAIS BARATO EM","PREÇO COM BDI","NOMES NA TABELA"];
+function destinadoresDoComparativo(){
+  const nomes=parceirosOrdenados();
+  Object.keys(dest.cadastro||{}).sort((a,b)=>a.localeCompare(b,"pt-BR"))
+    .forEach(d=>{ if(!nomes.some(n=>normCol(n)===normCol(d))) nomes.push(d); });
+  return nomes;
+}
+function unidadeDaLinha(u){ return unidadePadrao(u)||"—"; }
+function chaveLinhaComparativo(rotulo,unid){ return normCol(rotulo)+"|"+unid; }
+// As linhas, já com o preço de cada célula. Também é daqui que sai o índice.
+function linhasDoComparativo(){
+  const parceiros=destinadoresDoComparativo();
+  const fora=[];
   gruposResiduos().forEach(g=>{
     const doGrupo=(dest.precos||[]).filter(p=>g.nomes.includes(p.r));
-    const unidades=[...new Set(doGrupo.map(p=>unidadePadrao(p.u)||"—"))];
+    const unidades=[...new Set(doGrupo.map(p=>unidadeDaLinha(p.u)))];
     unidades.forEach(u=>{
-      const daqui=doGrupo.filter(p=>(unidadePadrao(p.u)||"—")===u);
-      const r=linhas.length+1;   // linha no Excel
-      const custos=parceiros.map(d=>{
-        const vs=daqui.filter(p=>p.d===d).map(p=>Number(p.v)).filter(v=>isFinite(v)&&v>0);
-        return vs.length?Math.min(...vs):null;
+      const aqui=doGrupo.filter(p=>unidadeDaLinha(p.u)===u);
+      const principal={rotulo:g.rotulo.toUpperCase(),unid:u,celulas:{},nomes:g.nomes,ord:g.rotulo.toUpperCase()+"|"+u,sub:0};
+      const extras=[];
+      parceiros.forEach(d=>{
+        const meus=aqui.filter(p=>p.d===d).sort((a,b)=>
+          (normCol(b.r)===normCol(g.rotulo))-(normCol(a.r)===normCol(g.rotulo))||a.r.localeCompare(b.r,"pt-BR"));
+        if(!meus.length) return;
+        principal.celulas[d]=meus[0];
+        meus.slice(1).forEach(p=>{
+          let linha=extras.find(x=>normCol(x.rotulo)===normCol(p.r)&&!x.celulas[d]);
+          if(!linha){ linha={rotulo:p.r.toUpperCase(),unid:u,celulas:{},nomes:[],ord:principal.ord,sub:1}; extras.push(linha); }
+          linha.celulas[d]=p;
+          if(!linha.nomes.includes(p.r)) linha.nomes.push(p.r);
+        });
       });
-      const validos=custos.filter(v=>v!==null);
-      const menor=validos.length?Math.min(...validos):null;
-      const onde=menor===null?"":parceiros[custos.indexOf(menor)];
-      const faixa=L(c0)+r+":"+L(cMin-1)+r;
-      const linha=[{v:g.rotulo,s:ESTILO.texto},
-                   {v:(daqui.find(p=>txt(p.cl))||{}).cl||"",s:ESTILO.texto},
-                   {v:u,s:ESTILO.texto}];
-      custos.forEach(v=>linha.push(v===null?null:{v,num:true,s:ESTILO.dinheiro}));
-      if(P){
-        linha.push({f:'IF(COUNT('+faixa+')=0,"",MIN('+faixa+'))',v:menor===null?"":menor,s:ESTILO.dinheiroForte});
-        linha.push({f:'IF('+L(cMin)+r+'="","",INDEX($'+L(c0)+'$1:$'+L(cMin-1)+'$1,MATCH('+L(cMin)+r+','+faixa+',0)))',
-                    v:onde,s:ESTILO.texto});
-        linha.push({f:'IF('+L(cMin)+r+'="","",'+L(cMin)+r+'*(1+'+bdiRef+'/100))',
-                    v:menor===null?"":comBDI(menor),s:ESTILO.dinheiro});
-      }else linha.push(null,null,null);
-      linha.push(g.nomes.length>1?{v:g.nomes.join(" · "),s:ESTILO.texto}:null);
-      linhas.push(linha);
+      fora.push(principal,...extras);
     });
   });
+  fora.forEach(l=>{
+    const ps=Object.values(l.celulas);
+    l.classe=(ps.find(p=>txt(p.cl))||{}).cl||"";
+  });
+  // A linha extra de um grupo (o segundo nome do mesmo destinador) fica logo abaixo da principal
+  fora.sort((a,b)=>a.ord.localeCompare(b.ord,"pt-BR")||a.sub-b.sub||a.rotulo.localeCompare(b.rotulo,"pt-BR"));
+  return {parceiros,linhas:fora};
+}
+function indiceDoComparativo(){
+  const {linhas}=linhasDoComparativo(), ind={};
+  linhas.forEach(l=>{
+    const k=chaveLinhaComparativo(l.rotulo,l.unid);
+    ind[k]=ind[k]||{};
+    Object.entries(l.celulas).forEach(([d,p])=>{ ind[k][normCol(d)]=p.r; });
+  });
+  return ind;
+}
+function abaComparativo(){
+  const {parceiros,linhas:dados}=linhasDoComparativo();
+  const P=parceiros.length;
+  const cab=["RESÍDUO","CLASSE","UNID."].concat(parceiros).concat(COLS_CALCULO);
+  const c0=3, cMin=c0+P, cNomes=cMin+3;
+  const larg=cab.map((t,i)=>i===0?38:i===1?13:i===2?8:i===cNomes?60:Math.max(14,Math.ceil(t.length*1.1)+3));
+  const linhas=[cab.map((t,i)=>({v:t,s:(i>=c0&&i<cMin)?ESTILO.cabVerde:ESTILO.cabCinza}))];
+  const L=i=>letraDaColuna(i);
+  const bdiRef=nomeDeAbaNaFormula(ABA_PARAMETROS)+"!$B$2";
+  dados.forEach((l,n)=>{
+    const ex=(n%2===1)?{fundo:COR.zebra}:{};
+    const r=linhas.length+1;
+    const custos=parceiros.map(d=>{ const p=l.celulas[d]; const v=p?Number(p.v):NaN; return isFinite(v)?v:null; });
+    const validos=custos.filter(v=>v!==null);
+    const menor=validos.length?Math.min(...validos):null;
+    const onde=menor===null?"":parceiros[custos.indexOf(menor)];
+    const faixa=L(c0)+r+":"+L(cMin-1)+r;
+    const linha=[{v:l.rotulo,s:estiloDado("texto",ex)},{v:l.classe,s:estiloDado("centro",ex)},{v:l.unid,s:estiloDado("centro",ex)}];
+    custos.forEach(v=>linha.push(v===null?{v:"",s:estiloDado("moeda",ex)}:{v,num:true,s:estiloDado("moeda",ex)}));
+    if(P){
+      linha.push({f:'IF(COUNT('+faixa+')=0,"",MIN('+faixa+'))',v:menor===null?"":menor,s:estiloDado("moeda",Object.assign({negrito:true},ex))});
+      linha.push({f:'IF('+L(cMin)+r+'="","",INDEX($'+L(c0)+'$1:$'+L(cMin-1)+'$1,MATCH('+L(cMin)+r+','+faixa+',0)))',v:onde,s:estiloDado("texto",ex)});
+      linha.push({f:'IF('+L(cMin)+r+'="","",'+L(cMin)+r+'*(1+'+bdiRef+'/100))',v:menor===null?"":comBDI(menor),s:estiloDado("moeda",ex)});
+    }else linha.push(null,null,null);
+    linha.push(l.nomes.length>1?{v:l.nomes.join(" · "),s:estiloDado("texto",ex)}:{v:"",s:estiloDado("texto",ex)});
+    linhas.push(linha);
+  });
   if(linhas.length===1) linhas.push([{v:"Nenhum custo de destinador cadastrado ainda.",s:ESTILO.nota}]);
-  larg[cNomes]=60;
   const ultima=linhas.length;
-  return montarAba(ABA_COMPARATIVO,linhas,{larguras:larg,congelar:1,congelarCols:1,filtro:true,
-    cor:COR_ABA_CONSULTA,estiloCabecalho:ESTILO.cabCinza,paisagem:true,selecionada:true,
+  return montarAba(ABA_COMPARATIVO,linhas,{larguras:larg,congelar:1,congelarCols:3,filtro:true,
+    cor:COR_ABA_DADO,estiloCabecalho:ESTILO.cabCinza,paisagem:true,selecionada:true,alturaCab:34,alturaLinha:18,
+    recolher:P?{de:cMin,ate:cNomes}:null,
+    estilos:cab.map((t,i)=>i<3?estiloDado(i===0?"texto":"centro"):(i<cMin?estiloDado("moeda"):estiloDado("texto"))),
     condicionais:(P&&ultima>1)?[{sqref:L(c0)+"2:"+L(cMin-1)+ultima,
       formula:"AND(ISNUMBER("+L(c0)+"2),"+L(c0)+"2=MIN($"+L(c0)+"2:$"+L(cMin-1)+"2))"}]:[]});
 }
+
+/* ---- A volta do Comparativo ----
+   Qual preço é cada célula: primeiro pelo índice da aba escondida; sem ele
+   (arquivo montado à mão, como um modelo), pelo nome da linha; e, se o nome
+   não bater, pelo único preço daquele destinador, na mesma unidade, que esteja
+   no mesmo agrupamento ou tenha nome equivalente. Mais de um candidato: a
+   célula fica de fora e o plano diz por quê — duplicar preço é pior. */
+function nomeDoDestinador(cabecalho){
+  const todos=[...new Set((dest.precos||[]).map(p=>p.d).concat(Object.keys(dest.cadastro||{})))];
+  return todos.find(d=>normCol(d)===normCol(cabecalho))||txt(cabecalho).toUpperCase();
+}
+function precoDaCelula(d,rotulo,unid,indice){
+  const precosD=(dest.precos||[]).filter(p=>normCol(p.d)===normCol(d)&&unidadeDaLinha(p.u)===unid);
+  const k=chaveLinhaComparativo(rotulo,unid);
+  if(indice&&indice[k]&&indice[k][normCol(d)]!==undefined){
+    const nome=indice[k][normCol(d)];
+    return {preco:precosD.find(p=>normCol(p.r)===normCol(nome))||null,nome};
+  }
+  const exato=precosD.find(p=>normCol(p.r)===normCol(rotulo));
+  if(exato) return {preco:exato,nome:exato.r};
+  const grupo=gruposResiduos().find(g=>normCol(g.rotulo)===normCol(rotulo)||g.nomes.some(n=>normCol(n)===normCol(rotulo)));
+  const candidatos=precosD.filter(p=>(grupo&&grupo.nomes.includes(p.r))||mesmoResiduo(p.r,rotulo));
+  if(candidatos.length===1) return {preco:candidatos[0],nome:candidatos[0].r};
+  if(candidatos.length>1) return {ambiguo:candidatos.map(p=>p.r)};
+  return {preco:null,nome:null};
+}
+const PARTE_COMPARATIVO={
+  aba:ABA_COMPARATIVO, especial:true, colunas:[], rotuloChave:"RESÍDUO e destinador",
+  base:{id:"comparativo",rotulo:"Comparativo (custos)"},
+  // Reconhece a aba pelo cabeçalho: RESÍDUO + UNID. + pelo menos uma coluna de cálculo ou destinador
+  reconhece(linhas){
+    const cab=linhas[0]||{};
+    const t=Object.values(cab).map(normCol);
+    return t.includes("residuo")&&(t.includes("unid")||t.includes("unidade"))&&t.includes("menorcusto");
+  },
+  planejar(linhas,foto,fotoEstado){
+    const plano={novos:[],mudados:[],excluir:[],ignoradas:[],iguais:0,total:(dest.precos||[]).length,destNovos:[],
+                 avisos:[], celulas:new Map()};
+    const grupos=gruposResiduos();
+    const cab=linhas[0]||{};
+    const col={}; const dests=[];
+    const calc=new Set(COLS_CALCULO.map(normCol));
+    Object.entries(cab).forEach(([letra,v])=>{
+      const t=normCol(v);
+      if(!t) return;
+      if(t==="residuo") col.r=letra;
+      else if(t==="classe") col.cl=letra;
+      else if(t==="unid"||t==="unidade") col.u=letra;
+      else if(!calc.has(t)&&t!==normCol(COL_EXCLUIR)) dests.push({letra,nome:nomeDoDestinador(v),cab:txt(v)});
+    });
+    if(!col.r) throw new Error("falta a coluna RESÍDUO no Comparativo.");
+    const indice=foto&&foto.comparativo?foto.comparativo:null;
+    const precosFoto=fotoEstado&&fotoEstado[LS_DEST]?fotoEstado[LS_DEST].precos||[]:null;
+    const vistos=new Set();
+    const existentes=new Set((dest.precos||[]).map(p=>normCol(p.d)));
+    for(let i=1;i<linhas.length;i++){
+      const row=linhas[i]||{};
+      const rotulo=txt(row[col.r]);
+      if(!rotulo) continue;
+      const unid=col.u?unidadeDaLinha(row[col.u]):"—";
+      const classe=col.cl?txt(row[col.cl]):"";
+      dests.forEach(dc=>{
+        const bruto=row[dc.letra];
+        if(bruto===undefined||bruto===null||txt(bruto)==="") return;
+        const ach=precoDaCelula(dc.nome,rotulo,unid,indice);
+        const ref="linha "+(i+1)+", "+dc.cab;
+        if(ach.ambiguo){ plano.ignoradas.push({n:i+1,por:dc.cab+": mais de um preço possível ("+ach.ambiguo.join(", ")+")"}); return; }
+        const p=ach.preco;
+        const chave=normCol(dc.nome)+"|"+normCol(p?p.r:(ach.nome||rotulo))+"|"+unid;
+        if(vistos.has(chave)){ plano.ignoradas.push({n:i+1,por:dc.cab+": repetida"}); return; }
+        vistos.add(chave);
+        const excluir=normCol(bruto)===normCol(COL_EXCLUIR);
+        if(excluir){
+          if(p){ plano.excluir.push({chave,atual:p}); plano.celulas.set(normCol(p.d)+"|"+normCol(p.r),"EXCLUIR"); }
+          else plano.ignoradas.push({n:i+1,por:dc.cab+": EXCLUIR numa célula sem preço"});
+          return;
+        }
+        const v=typeof bruto==="number"?bruto:numeroPlanilha(bruto);
+        if(!isFinite(v)){ plano.ignoradas.push({n:i+1,por:'"'+txt(bruto)+'" não é um valor ('+ref+")"}); return; }
+        if(p){
+          plano.celulas.set(normCol(p.d)+"|"+normCol(p.r),v);
+          // Três vias: igual ao que a planilha tinha ao sair = não foi mexido nela
+          const naFoto=precosFoto?precosFoto.find(x=>x.d===p.d&&x.r===p.r):null;
+          if(naFoto&&Math.abs(Number(naFoto.v)-v)<0.0001){ plano.iguais++; return; }
+          if(Math.abs(Number(p.v)-v)<0.0001){ plano.iguais++; return; }
+          plano.mudados.push({chave,campos:{v},atual:p,dif:[{t:"VALOR"}]});
+        }else{
+          // Apagado aqui depois da exportação e intocado na planilha: continua apagado
+          const naFoto=(precosFoto&&ach.nome)?precosFoto.find(x=>normCol(x.d)===normCol(dc.nome)&&x.r===ach.nome):null;
+          if(naFoto&&Math.abs(Number(naFoto.v)-v)<0.0001){ plano.iguais++; return; }
+          /* O preço novo leva o nome da linha. Se a linha é de um grupo, entra
+             no grupo: pela grafia de um nome que já está nele, ou, quando a
+             linha mostra um apelido, por uma junção feita aqui. */
+          const g=grupos.find(x=>normCol(x.rotulo)===normCol(rotulo)||x.nomes.some(n=>normCol(n)===normCol(rotulo)));
+          let nome=ach.nome||rotulo, juntarCom=null;
+          if(g){
+            const igual=g.nomes.find(n=>normCol(n)===normCol(nome));
+            if(igual) nome=igual;
+            else{ if(normCol(g.rotulo)===normCol(nome)) nome=g.rotulo; juntarCom=g.nomes.slice(); }
+          }else nome=nomeDeResiduoExistente(nome);
+          const novo={d:dc.nome,cl:classe,r:nome,v,u:unid==="—"?"":unid};
+          plano.novos.push({chave,campos:novo,juntarCom});
+          plano.celulas.set(normCol(dc.nome)+"|"+normCol(nome),v);
+          if(!existentes.has(normCol(dc.nome))&&!plano.destNovos.includes(dc.nome)) plano.destNovos.push(dc.nome);
+        }
+      });
+    }
+    if(plano.destNovos.length)
+      plano.avisos.push("Comparativo: destinador novo — "+plano.destNovos.join(", ")+" (entra com os preços preenchidos na coluna).");
+    return plano;
+  },
+  aplicar(plano){
+    const mesmo=(a,b)=>a.d===b.d&&a.r===b.r&&(a.u||"")===(b.u||"");
+    let lista=(dest.precos||[]).map(p=>Object.assign({},p));
+    plano.mudados.forEach(m=>{ const x=lista.find(p=>mesmo(p,m.atual)); if(x) x.v=m.campos.v; });
+    lista=lista.filter(p=>!plano.excluir.some(e=>mesmo(p,e.atual)));
+    plano.novos.forEach(n=>lista.push(n.campos));
+    // Linha com apelido: o nome novo entra na junção do grupo, e o apelido acompanha
+    let juntas=(dest.juntas||[]).map(j=>j.slice()), rotulos=Object.assign({},dest.rotulos||{});
+    plano.novos.filter(n=>n.juntarCom).forEach(n=>{
+      const atual=juntas.find(j=>j.some(x=>n.juntarCom.includes(x)))||[];
+      const todos=[...new Set(n.juntarCom.concat(atual,[n.campos.r]))];
+      const chaveAntes=chaveGrupo(n.juntarCom), apelido=rotulos[chaveAntes];
+      juntas=juntas.filter(j=>!j.some(x=>todos.includes(x)));
+      juntas.push(todos);
+      if(apelido){
+        const membros=[...new Set(lista.map(p=>p.r).filter(r=>todos.includes(r)))];
+        delete rotulos[chaveAntes]; rotulos[chaveGrupo(membros)]=apelido;
+        n.juntarCom=membros;
+      }
+    });
+    gravarBaseAtomico(LS_DEST,Object.assign({},dest,{precos:lista,juntas,rotulos}),
+      ()=>{ dest.precos=lista; dest.juntas=juntas; dest.rotulos=rotulos; });
+  }
+};
+PARTE_COMPARATIVO.base.partes=[PARTE_COMPARATIVO];
+
 /* ---- Códigos IBAMA: a mesma tabela da aba Apoio, pra consulta ---- */
 function abaIbama(){
   const cab=["RESÍDUO","CÓDIGO IBAMA","DESCRIÇÃO","CLASSE","Nº ONU","CLASSE DE RISCO",
@@ -8996,7 +9338,7 @@ function abaIbama(){
     cor:COR_ABA_CONSULTA,paisagem:true,estilos:larg.map(()=>ESTILO.texto)});
 }
 // Abas que só existem pra ler: refeitas a cada exportação, ignoradas na volta.
-const ABAS_DE_CONSULTA=[ABA_COMPARATIVO,ABA_IBAMA];
+const ABAS_DE_CONSULTA=[ABA_IBAMA];
 
 /* ============ OS TRÊS ARQUIVOS ============
 
@@ -9015,11 +9357,13 @@ const ARQUIVOS={
     abas:["Clientes","Propostas","Itens das propostas"],
     chaves:()=>[LS_RAPIDOS,LS_PROPOSTAS,LS_NUMERO], notas:true},
   matriz:{rotulo:"Matriz de custos", nome:"corpus-matriz",
-    abas:[ABA_COMPARATIVO,"Destinadores","Cadastro de destinadores","Recicláveis","Equipamentos",
-          "Mão de obra","Frota","Catálogo","Observações padrão",ABA_IBAMA,ABA_PARAMETROS],
+    abas:[ABA_COMPARATIVO,"Destinadores","Resíduos","Recicláveis","Equipamentos",
+          "Mão de obra","Frota",ABA_IBAMA,ABA_PARAMETROS,"Lista de preços (app)"],
     chaves:()=>[LS_DEST,LS_PRECOS,LS_FICHAS,LS_CATALOGO,LS_OBSP,LS_VINC,LS_VINCC], notas:false},
-  completo:{rotulo:"Backup completo", nome:"corpus", notas:true}
+  // As mesmas abas da Carteira e da Matriz, e o .zip com os anexos: nada se perde na troca de aparelho
+  completo:{rotulo:"Backup completo", nome:"corpus-backup", notas:true}
 };
+ARQUIVOS.completo.abas=ARQUIVOS.carteira.abas.concat(ARQUIVOS.matriz.abas);
 // O que cada chave é, em palavras — pra prévia dizer o que vai ser substituído.
 function rotuloDaChave(k){
   return ({[LS_RAPIDOS]:"clientes",[LS_PROPOSTAS]:"propostas",[LS_NUMERO]:"numeração das propostas",
@@ -9040,16 +9384,18 @@ async function pacoteDoArquivo(tipo,agora){
 }
 function partePelaAba(nome){ return todasAsPartes().find(p=>normCol(p.aba)===normCol(nome)); }
 function abasDoTipo(tipo){
-  if(tipo==="completo") return todasAsPartes().map(abaDaParte);
   return ARQUIVOS[tipo].abas.map(nome=>{
     if(nome===ABA_COMPARATIVO) return abaComparativo();
     if(nome===ABA_IBAMA) return abaIbama();
-    return abaDaParte(partePelaAba(nome));
-  });
+    const parte=partePelaAba(nome);
+    return parte?abaDaParte(parte):null;
+  }).filter(Boolean);
 }
 async function planilhaDoTipo(tipo,agora,extra){
   await carregarNotasCache();
   const pacote=Object.assign(await pacoteDoArquivo(tipo,agora),extra||{});
+  // Qual preço está em cada célula do Comparativo: é por aqui que a volta acha cada um
+  if(ARQUIVOS[tipo].abas.includes(ABA_COMPARATIVO)) pacote.comparativo=indiceDoComparativo();
   const abas=[abaLeiaMe(agora,tipo)].concat(abasDoTipo(tipo)).concat([abaDoBackup(pacote)]);
   const ativa=abas.findIndex(a=>a.nome===ABA_COMPARATIVO);
   // Só uma aba pode estar selecionada: sem o Comparativo, é o LEIA-ME
@@ -9243,6 +9589,38 @@ function resumoCurto(p){
   return l.length?l.join(", "):"nada mudou";
 }
 function nomeDaParte(p){ return p.base.rotulo+(p.nome?" ("+p.nome+")":""); }
+/* O mesmo preço pode chegar por dois caminhos: a célula do Comparativo e a
+   linha da lista escondida. Vale o Comparativo, que é onde se trabalha; a
+   linha da lista que diz outra coisa sai do plano e a prévia avisa. Linha da
+   lista que o Comparativo não menciona (célula vazia) segue normal. */
+function conciliarListaEComparativo(planos){
+  const pc=planos.find(x=>x.e.parte===PARTE_COMPARATIVO);
+  const pl=planos.find(x=>x.e.parte.base&&x.e.parte.base.id==="destinadores");
+  if(!pc||!pl) return;
+  const cel=pc.plano.celulas, P=pl.plano, divergem=[];
+  const nomeDe=x=>{ const a=x.atual||x.campos||{}; return (a.d||"")+" / "+(a.r||""); };
+  const difere=(a,b)=>(a==="EXCLUIR"||b==="EXCLUIR")?a!==b:Math.abs(Number(a)-Number(b))>=0.0001;
+  P.mudados=P.mudados.filter(m=>{
+    if(m.campos.v===undefined||!cel.has(m.chave)) return true;
+    if(difere(cel.get(m.chave),m.campos.v)) divergem.push(nomeDe(m));
+    return false;
+  });
+  P.novos=P.novos.filter(n=>{
+    if(!cel.has(n.chave)) return true;
+    if(difere(cel.get(n.chave),n.campos.v)) divergem.push(nomeDe(n));
+    return false;
+  });
+  P.excluir=P.excluir.filter(x=>{
+    if(!cel.has(x.chave)) return true;
+    if(cel.get(x.chave)!=="EXCLUIR") divergem.push(nomeDe(x));
+    return false;
+  });
+  if(divergem.length){
+    P.avisos=P.avisos||[];
+    P.avisos.push("A lista escondida e o Comparativo dizem coisas diferentes em "+divergem.length+
+      " preço(s) — vale o Comparativo: "+divergem.slice(0,4).join("; ")+(divergem.length>4?"; ...":"")+".");
+  }
+}
 async function importarAbas(abas,nomeArq,st,opc){
   opc=opc||{};
   // As anotações entram na conta da coluna ANOTAÇÃO: carregadas antes de tudo.
@@ -9267,10 +9645,32 @@ async function importarAbas(abas,nomeArq,st,opc){
     if(a.nome===ABA_BACKUP||normCol(a.nome)==="leiame") return;
     if(ABAS_DE_CONSULTA.some(n=>normCol(n)===normCol(a.nome))) return;
     if(!a.linhas.some(l=>Object.values(l).some(v=>String(v).trim()))) return;
-    let parte=todasAsPartes().find(p=>normCol(p.aba)===normCol(a.nome));
+    /* O Comparativo volta quando o arquivo é desta versão (o índice das células
+       vem na aba escondida) ou foi montado à mão, sem aba escondida. O de
+       arquivo antigo era só consulta — cada célula mostrava o menor preço do
+       grupo, e lido como preço trocaria um nome pelo valor do outro. */
+    const ehComparativo=normCol(a.nome)===normCol(ABA_COMPARATIVO)||PARTE_COMPARATIVO.reconhece(a.linhas);
+    if(ehComparativo){
+      if(foto&&!foto.comparativo) return;
+      if(entradas.some(x=>x.parte===PARTE_COMPARATIVO)){ problemas.push("aba "+a.nome+": repete o Comparativo — ficou de fora"); return; }
+      entradas.push({aba:a.nome,parte:PARTE_COMPARATIVO,linhas:a.linhas});
+      return;
+    }
+    let parte=todasAsPartes().find(p=>normCol(p.aba)===normCol(a.nome)
+      ||(p.abasAntigas||[]).some(n=>normCol(n)===normCol(a.nome)));
     if(parte){
-      try{ casarColunas(parte,a.linhas); }
-      catch(e){ problemas.push("aba "+a.nome+": "+e.message); return; }
+      let proprio=-1, erroProprio=null;
+      try{ proprio=casarColunas(parte,a.linhas).n; }catch(e){ erroProprio=e; }
+      /* Mesmo nome, outra base: a aba "Destinadores" dos arquivos antigos é a
+         lista longa de preços, e a de agora é o cadastro. Quem reconhece mais
+         colunas leva. */
+      let outra=null, nOutra=-1;
+      todasAsPartes().forEach(p=>{
+        if(p===parte) return;
+        try{ const c=casarColunas(p,a.linhas); if(c.n>nOutra){ nOutra=c.n; outra=p; } }catch(e){}
+      });
+      if(outra&&nOutra>Math.max(proprio,2)) parte=outra;
+      else if(erroProprio){ problemas.push("aba "+a.nome+": "+erroProprio.message); return; }
     }else{
       let melhor=-1;
       todasAsPartes().forEach(p=>{
@@ -9297,9 +9697,16 @@ async function importarAbas(abas,nomeArq,st,opc){
   if(deOutro) chavesDasBases().forEach(k=>{
     estadoFinal[k]=(typeof foto.dados[k]==="string")?valorGuardado(k,foto.dados[k]):lerVariavel(k);
   });
-  const calcular=()=>entradas.map(e=>({e,plano:planoPlanilha(e.parte,e.linhas,
-    fotoEstado?linhasDaFoto(e.parte,fotoEstado):null)}));
+  const calcular=()=>entradas.map(e=>{
+    const plano=e.parte.especial
+      ?e.parte.planejar(e.linhas,foto,fotoEstado)
+      :planoPlanilha(e.parte,e.linhas,fotoEstado?linhasDaFoto(e.parte,fotoEstado):null);
+    plano.avisos=plano.avisos||[];
+    if(e.parte.avisos) plano.avisos.push(...e.parte.avisos(plano));
+    return {e,plano};
+  });
   const planos=deOutro?comEstado(estadoFinal,calcular):calcular();
+  conciliarListaEComparativo(planos);
   // Os anexos que o .zip traz e este aparelho ainda não tem
   const anexosNovos=opc.zip
     ?await anexosParaVoltar(opc.zip,foto,deOutro?estadoFinal[LS_PROPOSTAS]:propostas):[];
@@ -9330,6 +9737,9 @@ async function importarAbas(abas,nomeArq,st,opc){
   planos.forEach(x=>x.plano.ignoradas.forEach(i=>ign.push(x.e.aba+", linha "+i.n+": "+i.por)));
   if(ign.length) txt.push("","Linhas ignoradas:",...ign.slice(0,6).map(t=>"• "+t),
     ...(ign.length>6?["• ... e mais "+(ign.length-6)+"."]:[]));
+  const avisos=planos.flatMap(x=>x.plano.avisos||[]);
+  if(avisos.length) txt.push("","Atenção:",...avisos.slice(0,10).map(t=>"• "+t),
+    ...(avisos.length>10?["• ... e mais "+(avisos.length-10)+"."]:[]));
   if(naoReconhecidas.length) txt.push("","Abas que não reconheci (ficam de fora): "+naoReconhecidas.join(", ")+".");
   if(problemas.length) txt.push("",...problemas.map(p=>"• "+p));
   if(avisoFoto) txt.push("",avisoFoto);
@@ -9346,6 +9756,7 @@ async function importarAbas(abas,nomeArq,st,opc){
 
   if(!deOutro&&!comMudanca.length&&!anexosNovos.length){
     st.textContent="Conferido: nada mudou em relação ao que já está aqui."+
+      (avisos.length?(" "+avisos[0]):"")+
       (ign.length?(" "+ign.length+" linha(s) ignorada(s) — a primeira: "+ign[0]+"."):"")+
       (naoReconhecidas.length?(" Abas que não reconheci: "+naoReconhecidas.join(", ")+"."):"");
     return;
