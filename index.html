@@ -495,7 +495,7 @@
   .mat-data{font-size:.7rem;margin-top:2px;}
   /* Variações do reciclável na proposta: agrupadas, com busca e várias de uma vez */
   .var-grupo{font-size:.7rem;font-weight:700;color:var(--suave);text-transform:uppercase;
-    letter-spacing:.03em;margin:8px 0 3px;}
+    letter-spacing:.03em;margin:8px 0 3px;flex-basis:100%;width:100%;}
   .var-busca{width:100%;margin:4px 0 2px;padding:8px 10px;font-size:.86rem;}
   .mat-cliente b{color:var(--verde);}
   .mat-conta{color:var(--suave);font-size:.72rem;}
@@ -8268,6 +8268,11 @@ function planoPlanilha(parte,linhas,foto){
     if(!chave){ if(trouxe||marcado) plano.ignoradas.push({n:nLinha,por:"sem "+parte.rotuloChave}); continue; }
     if(vistos.has(chave)){ plano.ignoradas.push({n:nLinha,por:"repetida"}); continue; }
     vistos.add(chave);
+    // Coluna cinza que não volta, mas cujo recado entra na prévia (OBS. DA JUNÇÃO: "CONFERIR...")
+    if(parte.recadoDaColuna&&cab.mapa[parte.recadoDaColuna]!==undefined){
+      const t=txt(bruta[cab.mapa[parte.recadoDaColuna]]);
+      if(t) (plano.recados=plano.recados||[]).push({n:nLinha,campos,t});
+    }
     const atual=porChave.get(chave);
     if(marcado){
       if(atual) plano.excluir.push({chave,atual});
@@ -8981,8 +8986,11 @@ const BASES_PLANILHA=[
       {t:"OBJETO", k:"objetoSel", larg:30},
       {t:"SUBOBJETO", k:"subObjetoSel", tipo:"centro", larg:13},
       {t:"SALVO EM", k:"salvoEm", larg:22},
-      {t:"ID DA PROPOSTA", k:"id", apelidos:["ID"], oculta:true, larg:16}
+      {t:"ID DA PROPOSTA", k:"id", apelidos:["ID"], oculta:true, fim:true, larg:16},
+      // Só do arquivo do histórico: não volta, mas o "CONFERIR" dela aparece na prévia
+      {t:"OBS. DA JUNÇÃO", k:"obsJuncao", info:true, soImporta:true}
     ],
+    recadoDaColuna:"obsJuncao",
     ordenar:(a,b)=>String(b.data||"").localeCompare(String(a.data||""))||String(b.salvoEm||"").localeCompare(String(a.salvoEm||"")),
     condicionais(n,cols){
       const L=k=>letraDaColuna(cols.findIndex(c=>c.k===k)), N=Math.max(2,n)+200;
@@ -9016,6 +9024,9 @@ const BASES_PLANILHA=[
         if(outra) conflitos.push(txt(n.campos.numero)+": aqui é "+(outra.cliente||"sem cliente")+", na planilha "+(txt(n.campos.cliente)||"sem cliente"));
       });
       if(conflitos.length) av.push("Número igual com cliente diferente ("+conflitos.length+") — entram como propostas separadas: "+conflitos.join("; ")+".");
+      const conferir=(plano.recados||[]).filter(r=>/conferir/i.test(r.t));
+      if(conferir.length) av.push("Conferir o cliente ("+conferir.length+"): "+conferir.map(r=>txt(r.campos.numero)+" — "+
+        r.t.replace(/^.*?conferir:?\s*/i,"")).join("; ")+".");
       return av;
     },
     ler:()=>propostas.map(p=>{
@@ -9033,7 +9044,8 @@ const BASES_PLANILHA=[
     }),
     novo:campos=>Object.assign({numero:"",cliente:"",cnpj:"",data:"",tipoPessoa:"PJ",
       solicitante:"",telefone:"",email:"",endereco:"",objetoSel:"",subObjetoSel:"",historico:"SIM",
-      salvoEm:txt(campos.data)?new Date(txt(campos.data)+"T12:00:00").toISOString():new Date().toISOString()},campos),
+      // Histórica sem data vai pro fim da lista, não pro topo
+      salvoEm:txt(campos.data)?new Date(txt(campos.data)+"T12:00:00").toISOString():""},campos),
     gravar(lista){
       const antes=new Map(propostas.map(p=>[String(p.id),p]));
       const nova=lista.map(l=>{
@@ -9051,7 +9063,7 @@ const BASES_PLANILHA=[
         p.numero=l.numero; p.cliente=String(l.cliente||"").toUpperCase();
         p.data=l.data; p.tipoPessoa=l.tipoPessoa||"PJ";
         p.objetoSel=l.objetoSel; p.subObjetoSel=l.subObjetoSel;
-        p.salvoEm=l.salvoEm||p.salvoEm||new Date().toISOString();
+        p.salvoEm=l.salvoEm||p.salvoEm||(velho?new Date().toISOString():"");
         p.form.proposalNumber=l.numero; p.form.razaoSocial=p.cliente;
         p.form.cnpj=l.cnpj; p.form.dataProposta=l.data;
         p.form.solicitante=l.solicitante; p.form.telefone=l.telefone;
@@ -9094,7 +9106,7 @@ const BASES_PLANILHA=[
          de viagem (fixo + km) contra o Visa Price. Não sai no .docx. */
       {t:"KM DA ROTA", k:"kmRota", numTexto:true, apelidos:["KM"]},
       {t:"TEMPO DA ROTA (H)", k:"tempoRota", numTexto:true, apelidos:["TEMPO DA ROTA","TEMPO (H)"]},
-      {t:"ID DA PROPOSTA", k:"idp", exigida:true, apelidos:["ID_PROPOSTA","ID"], oculta:true, larg:16}
+      {t:"ID DA PROPOSTA", k:"idp", exigida:true, apelidos:["ID_PROPOSTA","ID"], oculta:true, fim:true, larg:16}
     ],
     chaveDe:r=>(txt(r.idp)&&txt(r.n))?txt(r.idp)+"|"+txt(r.n):"",
     // Item solto, de uma proposta que não existe aqui, não tem onde entrar.
@@ -9693,7 +9705,9 @@ function alturaDasLinhas(linhas,larg,colunas){
   return max===1?18:max*17;
 }
 function abaDaParte(parte){
-  const cols=parte.colunas.filter(c=>!c.soImporta).concat([{t:COL_EXCLUIR,k:"__excluir",tipo:"centro",larg:10}]);
+  // Coluna marcada "fim" (o ID escondido) fica depois do EXCLUIR: é de fato a última
+  const visiveis=parte.colunas.filter(c=>!c.soImporta);
+  const cols=visiveis.filter(c=>!c.fim).concat([{t:COL_EXCLUIR,k:"__excluir",tipo:"centro",larg:10}],visiveis.filter(c=>c.fim));
   const larg=cols.map(c=>c.larg||Math.max(12,Math.ceil(c.t.length*1.1)+3));
   const cab=cols.map(c=>({v:c.t,s:(c.info||c.cinza)?ESTILO.cabCinza:ESTILO.cabVerde}));
   const dados=(parte.ler()||[]).slice();
@@ -13996,7 +14010,7 @@ function carregarClienteRapido(c){
 
 
 /* ============ APP INSTALADO ============ */
-const APP_VERSION="2026.12.16-01";
+const APP_VERSION="2026.12.24-01";
 document.getElementById("verApp").textContent=APP_VERSION;
 async function buscarAtualizacao(){
   const st=document.getElementById("statusApp");
