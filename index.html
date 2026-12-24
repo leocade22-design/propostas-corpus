@@ -575,6 +575,22 @@
     text-overflow:ellipsis;white-space:nowrap;}
   .prop-linha .qtd{font-size:.72rem;color:var(--suave);margin-top:2px;}
   .prop-linha .marca{font-size:.7rem;color:var(--verde);font-weight:600;}
+  /* Status da Carteira, nas cores da planilha de controle */
+  .st-chip{display:inline-block;font-size:.68rem;font-weight:700;color:#111;border-radius:10px;
+    padding:1px 8px;margin-left:auto;white-space:nowrap;}
+  .st-hist{display:inline-block;font-size:.66rem;font-weight:600;color:var(--suave);border:1px solid var(--campo-borda);
+    border-radius:10px;padding:0 7px;margin-left:6px;}
+  .filtro-status{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}
+  .filtro-status .chip{font-size:.74rem;padding:4px 10px;}
+  .prop-controle{display:grid;gap:6px;margin-top:4px;}
+  .prop-controle .opcoes-st{display:flex;flex-wrap:wrap;gap:6px;}
+  .prop-controle .opcoes-st button{border:1.5px solid var(--campo-borda);background:var(--campo);color:var(--texto);
+    border-radius:16px;font-size:.76rem;padding:4px 10px;font-family:inherit;}
+  .prop-controle .opcoes-st button.ativo{color:#111;font-weight:700;border-color:#0003;}
+  .prop-controle .grade2{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+  .prop-controle input{padding:8px 10px;font-size:.86rem;}
+  .prop-controle label{font-size:.72rem;color:var(--suave);margin:2px 0 0;}
+  .mais-lista{width:100%;margin-top:6px;}
   .busca-caixa{position:relative;}
   .busca-caixa input{padding-right:30px;width:100%;}
   /* Onde a busca achou o termo, quando não foi no nome nem no número: é o que
@@ -927,6 +943,7 @@
           onclick="const c=document.getElementById('buscaProposta');c.value='';renderHistorico();c.focus()">×</button>
       </div>
       <div class="sub oculto" id="contagemBusca" style="margin-top:5px"></div>
+      <div class="filtro-status" id="filtroStatus"></div>
       <div id="listaHistorico" style="margin-top:8px"></div>
       <div class="status" id="statusHistorico"></div>
     </div>
@@ -1426,6 +1443,10 @@
     <div class="sub" id="propSub"></div>
     <div class="ficha-pend oculto" id="propPend"></div>
 
+    <!-- Os campos da planilha de controle: muda aqui, sem abrir a proposta -->
+    <div class="titulinho-ficha">Controle</div>
+    <div class="prop-controle" id="propControle"></div>
+
     <div class="titulinho-ficha">Linhas de custo</div>
     <div class="prop-itens" id="propItens"></div>
 
@@ -1855,6 +1876,47 @@ const OBJETOS=[
  {n:"LIMPEZA INDUSTRIAL",sub:true},
  {n:"GERENCIAMENTO DE RESÍDUOS",sub:false},
  {n:"ADITIVO CONTRATUAL",sub:false}];
+/* ---- Controle da Carteira (a planilha "Controle de Propostas Geradas") ----
+   O app guarda os campos de controle de cada proposta; a Carteira é a base. */
+const STATUS_PROPOSTA=["Em andamento","Pendente","Realizado","Perdido","Suspenso"];
+const COR_STATUS={"Em andamento":"FFFF00","Pendente":"00B0F0","Perdido":"FF4343","Realizado":"70AD47","Suspenso":"FFC000"};
+const PERIODOS=["Por Demanda","Diária","2x Semana","3x Semana","Semanal","Quinzenal","Mensal","Bimestral","Trimestral","Semestral","Anual"];
+const FREQ_CONTROLE=["Prestação","Spot"];
+const MARCAS_OK=[["protheus","PROTHEUS"],["agendor","AGENDOR"],["site","SITE / INDICAÇÃO"],["lovable","LOVABLE PROSPECT"]];
+const CAMPOS_CONTROLE=["tipoServico","periodo","frequencia","status","protheus","agendor","site","lovable"];
+const CAMPOS_DO_REGISTRO=CAMPOS_CONTROLE.concat(["historico","revAtual","revN"]);
+function freqDoSubobjeto(sub){
+  const t=semAc(String(sub||""));
+  if(t.includes("spot")) return "Spot";
+  if(t.includes("prestacao")) return "Prestação";
+  return "";
+}
+/* Tipo de serviço no formato do Léo: objeto abreviado + veículos + resíduos
+   ("Coleta/Transp./Destinação - Compactador - RSS"). É só a sugestão: edita
+   na ficha. */
+function objetoAbreviado(o){
+  const t=semAc(String(o||""));
+  if(t.includes("coleta")&&t.includes("destinacao")) return "Coleta/Transp./Destinação";
+  if(t.includes("coleta")) return "Coleta/Transp.";
+  if(t.includes("areas verdes")) return "Manutenção de Áreas Verdes";
+  if(t.includes("limpeza")) return "Limpeza Industrial";
+  if(t.includes("gerenciamento")) return "Gerenciamento de Resíduos";
+  if(t.includes("aditivo")) return "Aditivo Contratual";
+  return String(o||"").trim();
+}
+function emLista(xs){ return xs.length<2?(xs[0]||""):xs.slice(0,-1).join(", ")+" e "+xs[xs.length-1]; }
+function tipoServicoSugerido(reg){
+  const its=reg.itens||[];
+  const veics=[...new Set(its.filter(i=>tipoLinha(i.chave)==="veic")
+    .map(i=>String(i.chave).slice(5).replace(/^Caminh[aã]o\s+/i,"").replace(/^Carreta\s+/i,"Carreta ")))];
+  const res=[...new Set(its.filter(i=>["res","reci"].includes(tipoLinha(i.chave)))
+    .map(i=>String(i.residuo||"").replace(/\n/g," ").split(/\s+-\s+/)[0].trim()).filter(Boolean))];
+  return [objetoAbreviado(reg.objetoSel),emLista(veics),emLista(res)].filter(Boolean).join(" - ");
+}
+function controlePadrao(reg){
+  return {status:"Em andamento", periodo:"Por Demanda", frequencia:freqDoSubobjeto(reg.subObjetoSel),
+          tipoServico:tipoServicoSugerido(reg)};
+}
 const MESES=["Janeiro","Fevereiro","Março","Abril","Maio","Junho","Julho","Agosto","Setembro","Outubro","Novembro","Dezembro"];
 
 // A esmagadora maioria das propostas é coleta/transporte/destinação em prestação,
@@ -7467,10 +7529,10 @@ function toggleHistorico(){
 }
 
 // Chamado depois de gerar os arquivos: grava ou atualiza a proposta em edição.
-function salvarPropostaAtual(){
+function salvarPropostaAtual(extra){
   // Gerou: o que está salvo virou documento, então a marca de "alterada sem
   // arquivo novo" deixa de valer.
-  const registro=gravarRegistroDaProposta({semArquivoNovo:false});
+  const registro=gravarRegistroDaProposta(Object.assign({semArquivoNovo:false,historico:false},extra||{}));
   // Só aqui a sequência anda: esta função roda depois de gerar os arquivos, e é
   // o único momento em que o número virou documento de verdade.
   registrarNumeroUsado(registro.numero);
@@ -7522,6 +7584,12 @@ function gravarRegistroDaProposta(extra){
     itens: JSON.parse(JSON.stringify(itens))
   },extra||{});
   const i=propostas.findIndex(p=>p.id===registro.id);
+  /* O que a tela da proposta não edita — revisão, status e os campos de
+     controle da Carteira — continua como estava no registro. */
+  if(i>=0) CAMPOS_DO_REGISTRO.forEach(k=>{
+    if(registro[k]===undefined&&propostas[i][k]!==undefined) registro[k]=propostas[i][k];
+  });
+  if(i<0) Object.assign(registro,controlePadrao(registro),extra||{});
   if(i>=0) propostas[i]=registro; else propostas.unshift(registro);
   propostaAtualId=registro.id;
   registrarClienteRapido();
@@ -7633,20 +7701,46 @@ function comTermosMarcados(el,texto,termos){
   });
   if(pos<t.length) el.appendChild(document.createTextNode(t.slice(pos)));
 }
+/* Filtro por status (e "histórico") e a lista em páginas de 60: com o
+   histórico da planilha são mais de mil propostas. */
+let filtroStatusLista=null, limiteLista=60;
+function pintarFiltroStatus(){
+  const box=document.getElementById("filtroStatus");
+  if(!box) return;
+  box.innerHTML="";
+  const conta=k=>propostas.filter(p=>k==="historico"?p.historico:(p.status===k)).length;
+  [[null,"Todas"]].concat(STATUS_PROPOSTA.map(st=>[st,st])).concat([["historico","Histórico"]]).forEach(([k,rot])=>{
+    const n=k===null?propostas.length:conta(k);
+    if(k!==null&&!n&&filtroStatusLista!==k) return;
+    const b=document.createElement("button");
+    b.type="button"; b.className="chip"+(filtroStatusLista===k?" ativo":"");
+    b.textContent=rot+" ("+n+")";
+    b.onclick=()=>{ filtroStatusLista=k; limiteLista=60; renderHistorico(); };
+    box.appendChild(b);
+  });
+}
+function chipStatus(p){
+  if(!p.status) return null;
+  const c=document.createElement("span");
+  c.className="st-chip"; c.textContent=p.status;
+  c.style.background="#"+(COR_STATUS[p.status]||"DDDDDD");
+  return c;
+}
 function renderHistorico(){
   const campo=document.getElementById("buscaProposta");
   const q=campo.value;
   const termos=termosDaBusca(q);
   const alvo=document.getElementById("listaHistorico");
-  const achadas=buscarPropostas(q);
+  pintarFiltroStatus();
+  const achadas=buscarPropostas(q).filter(({p})=>filtroStatusLista===null
+    ||(filtroStatusLista==="historico"?p.historico:p.status===filtroStatusLista));
   const limpa=document.getElementById("limpaBusca");
   if(limpa) limpa.classList.toggle("oculto",!q);
   const cont=document.getElementById("contagemBusca");
   if(cont){
     cont.classList.toggle("oculto",!termos.length);
     cont.textContent=termos.length
-      ? (achadas.length?achadas.length+" de "+propostas.length+" propostas":"")+
-        (achadas.length>60?" — mostrando as 60 mais recentes; acrescente uma palavra pra afinar.":"")
+      ? (achadas.length?achadas.length+" de "+propostas.length+" propostas":"")
       : "";
   }
   alvo.innerHTML="";
@@ -7654,7 +7748,7 @@ function renderHistorico(){
     alvo.innerHTML='<div class="vazio">'+(propostas.length?"Nenhuma proposta encontrada.":"Nenhuma proposta salva ainda — gere os arquivos de uma e ela aparece aqui.")+'</div>';
     return;
   }
-  achadas.slice(0,60).forEach(({p,onde})=>{
+  achadas.slice(0,limiteLista).forEach(({p,onde})=>{
     const div=document.createElement("div");
     div.className="prop-linha"+(p.id===propostaAtualId?" atual":"");
     div.innerHTML='<div class="po"><span class="num"></span><span class="quando"></span>'+
@@ -7663,9 +7757,16 @@ function renderHistorico(){
     comTermosMarcados(div.querySelector(".num"),p.numero||"sem número",termos);
     div.querySelector(".quando").textContent=dataBR(p.data);
     div.querySelector(".marca").textContent=(p.id===propostaAtualId)?"← em edição":"";
+    const chip=chipStatus(p); if(chip) div.querySelector(".po").appendChild(chip);
     comTermosMarcados(div.querySelector(".cli"),p.cliente||"Sem cliente",termos);
     const qtd=(p.itens||[]).length;
-    div.querySelector(".qtd").textContent=qtd+" "+(qtd===1?"linha":"linhas")+" de serviço";
+    div.querySelector(".qtd").textContent=p.historico?"":(qtd+" "+(qtd===1?"linha":"linhas")+" de serviço");
+    if(p.historico){
+      const h=document.createElement("span"); h.className="st-hist"; h.textContent="histórico";
+      h.title="Veio da planilha de controle: só a capa, sem linhas de serviço";
+      div.querySelector(".qtd").appendChild(h);
+      if(p.tipoServico){ const t=document.createElement("span"); t.textContent=" "+p.tipoServico; div.querySelector(".qtd").appendChild(t); }
+    }
     if(p.semArquivoNovo){
       const m=document.createElement("span");
       m.className="pend"; m.textContent="alterada"; m.title="Alterada depois do último arquivo gerado";
@@ -7681,6 +7782,65 @@ function renderHistorico(){
     div.onclick=()=>abrirFichaProposta(p.id);
     alvo.appendChild(div);
   });
+  if(achadas.length>limiteLista){
+    const b=document.createElement("button");
+    b.type="button"; b.className="btn-sec btn-mini mais-lista";
+    b.textContent="Mostrar mais ("+(achadas.length-limiteLista)+" restantes)";
+    b.onclick=()=>{ limiteLista+=60; renderHistorico(); };
+    alvo.appendChild(b);
+  }
+}
+/* ---- Controle na ficha ----
+   Status, tipo de serviço, período, frequência e as marcas da planilha de
+   controle, gravados direto no registro salvo — sem abrir a proposta. */
+function pintarControleFicha(p){
+  const box=document.getElementById("propControle");
+  if(!box) return;
+  box.innerHTML="";
+  const salvar=()=>{ gravarPropostas(); agendarCarteira(); };
+  if(p.historico){
+    const h=document.createElement("div");
+    h.className="sub";
+    h.textContent="Proposta histórica (veio da planilha de controle): só a capa, sem linhas de serviço. Duplique pra virar uma proposta nova.";
+    box.appendChild(h);
+  }
+  const sts=document.createElement("div"); sts.className="opcoes-st";
+  STATUS_PROPOSTA.forEach(st=>{
+    const b=document.createElement("button"); b.type="button"; b.textContent=st;
+    const pintar=()=>{ const on=p.status===st; b.classList.toggle("ativo",on); b.style.background=on?"#"+COR_STATUS[st]:""; };
+    pintar();
+    b.onclick=()=>{ p.status=(p.status===st)?"":st; if(!p.status) delete p.status; salvar(); pintarControleFicha(p); };
+    sts.appendChild(b);
+  });
+  box.appendChild(sts);
+  const campoTexto=(rot,k,lista)=>{
+    const w=document.createElement("div");
+    const l=document.createElement("label"); l.textContent=rot;
+    const i=document.createElement("input"); i.type="text"; i.value=p[k]||"";
+    if(lista){
+      const id="dl_"+k; let dl=document.getElementById(id);
+      if(!dl){ dl=document.createElement("datalist"); dl.id=id; lista.forEach(v=>{ const o=document.createElement("option"); o.value=v; dl.appendChild(o); }); document.body.appendChild(dl); }
+      i.setAttribute("list",id);
+    }
+    i.onchange=()=>{ const v=i.value.trim(); if(v) p[k]=v; else delete p[k]; salvar(); };
+    w.appendChild(l); w.appendChild(i);
+    return w;
+  };
+  box.appendChild(campoTexto("Tipo de serviço","tipoServico"));
+  const g=document.createElement("div"); g.className="grade2";
+  g.appendChild(campoTexto("Período","periodo",PERIODOS));
+  g.appendChild(campoTexto("Frequência","frequencia",FREQ_CONTROLE));
+  box.appendChild(g);
+  const marcas=document.createElement("div"); marcas.className="opcoes-st";
+  MARCAS_OK.forEach(([k,rot])=>{
+    const b=document.createElement("button"); b.type="button";
+    const pintar=()=>{ const on=!!p[k]; b.textContent=(on?"✓ ":"")+rot.charAt(0)+rot.slice(1).toLowerCase(); b.classList.toggle("ativo",on);
+      b.style.background=on?({protheus:"#A9CE91",agendor:"#C9A4E4",site:"#BDD7EE",lovable:"#F8CBAD"})[k]:""; };
+    pintar();
+    b.onclick=()=>{ if(p[k]) delete p[k]; else p[k]="OK"; salvar(); pintar(); };
+    marcas.appendChild(b);
+  });
+  box.appendChild(marcas);
 }
 /* ---- Ficha da proposta salva ---- */
 // O tipo é o que a PROPOSTA guardou (p.tipoPessoa), não o que está marcado no
@@ -7707,7 +7867,7 @@ function abrirFichaProposta(id){
   const lista=document.getElementById("propItens");
   lista.innerHTML="";
   const itensP=p.itens||[];
-  if(!itensP.length) lista.innerHTML='<span class="sub">Sem linhas de serviço.</span>';
+  if(!itensP.length) lista.innerHTML='<span class="sub">'+(p.historico&&p.tipoServico?p.tipoServico+" — ":"")+'Sem linhas de serviço.</span>';
   /* Uma linha por item: o nome do que foi cotado à esquerda, o valor à direita.
      A descrição inteira tem três linhas ("COLETA DE RESÍDUOS / CLASSE IIA E IIB -
      POR COLETA - / Caminhão Munck") porque é assim que ela sai no Word — aqui
@@ -7747,6 +7907,7 @@ function abrirFichaProposta(id){
     if(!abrir) pintarDadosFicha(p);
   };
   pintarAtividadeFicha(id);
+  pintarControleFicha(p);
   camposFicha(p.tipoPessoa||"PJ").forEach(([campo,rotulo])=>{
     const lab=document.createElement("label"); lab.textContent=rotulo;
     const inp=document.createElement("input");
@@ -8102,6 +8263,7 @@ function planoPlanilha(parte,linhas,foto){
     const marcado=/^(sim|s|x|excluir|1)$/.test(normCol(cab.excluir===null?"":bruta[cab.excluir]));
     if(erro){ plano.ignoradas.push({n:nLinha,por:erro}); continue; }
     if(parte.normalizarCampos) parte.normalizarCampos(campos);
+    if(parte.completarChave) parte.completarChave(campos);
     const chave=parte.chaveDe(campos);
     if(!chave){ if(trouxe||marcado) plano.ignoradas.push({n:nLinha,por:"sem "+parte.rotuloChave}); continue; }
     if(vistos.has(chave)){ plano.ignoradas.push({n:nLinha,por:"repetida"}); continue; }
@@ -8137,6 +8299,8 @@ function planoPlanilha(parte,linhas,foto){
       if(recusa){ plano.ignoradas.push({n:nLinha,por:recusa}); continue; }
       plano.novos.push({chave,campos}); continue;
     }
+    // Arquivo de fora (sem a foto do app): a parte pode recusar campos — a anotação só preenche vazio
+    if(parte.semFoto) parte.semFoto(campos,atual);
     const dif=parte.colunas.filter(c=>campos[c.k]!==undefined&&!mesmoValor(c,campos[c.k],atual[c.k]));
     if(dif.length) plano.mudados.push({chave,campos,atual,dif});
     else plano.iguais++;
@@ -8786,39 +8950,90 @@ const BASES_PLANILHA=[
       +"reconhece qual é pelas colunas.",
   partes:[
   {
+    /* NÚMERO na frente (é por ele que se acha a proposta) e o ID no fim,
+       escondido. Na volta: com ID, casa pelo ID; sem ID, pelo NÚMERO exato
+       (com sufixo); número que não existe aqui vira proposta histórica (só a
+       capa) com ID "PLAN-<número>". Mais recente primeiro. */
     aba:"Propostas", arquivo:"propostas-corpus",
-    rotuloChave:"ID DA PROPOSTA", nome:"capa",
+    rotuloChave:"NÚMERO", nome:"capa", congelarCols:2,
     colunas:[
-      {t:"ID DA PROPOSTA", k:"id", exigida:true, apelidos:["ID"]},
-      {t:"NÚMERO", k:"numero", apelidos:["NUMERO","PO"]},
-      {t:"CLIENTE", k:"cliente", apelidos:["RAZÃO SOCIAL"]},
-      {t:"CNPJ / CPF", k:"cnpj", apelidos:["CNPJ","CPF"]},
-      {t:"DATA", k:"data", data:true},
-      {t:"TIPO (PJ/PF)", k:"tipoPessoa", apelidos:["TIPO"]},
-      {t:"SOLICITANTE", k:"solicitante"},
-      {t:"TELEFONE", k:"telefone"},
-      {t:"E-MAIL", k:"email", apelidos:["EMAIL"]},
-      {t:"ENDEREÇO", k:"endereco", apelidos:["ENDEREÇO DO CLIENTE"]},
-      {t:"OBJETO", k:"objetoSel"},
-      {t:"SUBOBJETO", k:"subObjetoSel"},
-      {t:"SALVO EM", k:"salvoEm"},
+      {t:"NÚMERO", k:"numero", exigida:true, apelidos:["NUMERO","PO","Nº"], tipo:"centro", larg:20},
+      {t:"CLIENTE", k:"cliente", apelidos:["RAZÃO SOCIAL"], larg:38},
+      {t:"CNPJ / CPF", k:"cnpj", apelidos:["CNPJ","CPF"], tipo:"centro", larg:20},
+      {t:"DATA", k:"data", data:true, larg:12},
+      {t:"TIPO DE SERVIÇO", k:"tipoServico", apelidos:["TIPO DE SERVICO"], larg:42},
+      {t:"PERÍODO", k:"periodo", apelidos:["PERIODO"], tipo:"centro", lista:PERIODOS, listaLivre:true, larg:13},
+      {t:"FREQUÊNCIA", k:"frequencia", apelidos:["FREQUENCIA"], tipo:"centro", lista:FREQ_CONTROLE, listaLivre:true, larg:12},
+      {t:"SOLICITANTE", k:"solicitante", larg:22},
+      {t:"TELEFONE", k:"telefone", tipo:"centro", larg:16},
+      {t:"E-MAIL", k:"email", apelidos:["EMAIL"], larg:28},
+      {t:"STATUS", k:"status", tipo:"centro", lista:STATUS_PROPOSTA, larg:14},
       /* A anotação da atividade, em texto limpo numa célula só. É a coluna que
          vai pra "Comentários" da planilha de controle — o título não muda. */
-      {t:"ANOTAÇÃO", k:"anotacao", apelidos:["ANOTACAO","COMENTÁRIOS","COMENTARIOS"]}
+      {t:"ANOTAÇÃO", k:"anotacao", apelidos:["ANOTACAO","COMENTÁRIOS","COMENTARIOS"], tipo:"longo", larg:50},
+      {t:"PROTHEUS", k:"protheus", tipo:"centro", lista:["OK"], larg:11},
+      {t:"AGENDOR", k:"agendor", tipo:"centro", lista:["OK"], larg:11},
+      {t:"SITE / INDICAÇÃO", k:"site", apelidos:["SITE","INDICAÇÃO"], tipo:"centro", lista:["OK"], larg:12},
+      {t:"LOVABLE PROSPECT", k:"lovable", apelidos:["LOVABLE"], tipo:"centro", lista:["OK"], larg:12},
+      {t:"HISTÓRICO", k:"historico", apelidos:["HISTORICO"], tipo:"centro", lista:["SIM"], larg:11},
+      {t:"TIPO (PJ/PF)", k:"tipoPessoa", apelidos:["TIPO"], tipo:"centro", larg:9},
+      {t:"ENDEREÇO", k:"endereco", apelidos:["ENDEREÇO DO CLIENTE"], tipo:"longo", larg:40},
+      {t:"OBJETO", k:"objetoSel", larg:30},
+      {t:"SUBOBJETO", k:"subObjetoSel", tipo:"centro", larg:13},
+      {t:"SALVO EM", k:"salvoEm", larg:22},
+      {t:"ID DA PROPOSTA", k:"id", apelidos:["ID"], oculta:true, larg:16}
     ],
+    ordenar:(a,b)=>String(b.data||"").localeCompare(String(a.data||""))||String(b.salvoEm||"").localeCompare(String(a.salvoEm||"")),
+    condicionais(n,cols){
+      const L=k=>letraDaColuna(cols.findIndex(c=>c.k===k)), N=Math.max(2,n)+200;
+      const faixa=k=>L(k)+"2:"+L(k)+N;
+      const regras=STATUS_PROPOSTA.map(st=>({sqref:faixa("status"),formula:'$'+L("status")+'2="'+st+'"',
+        dxf:dxfXlsx({negrito:true,fundo:COR_STATUS[st]})}));
+      regras.push({sqref:faixa("protheus"),formula:'NOT(ISERROR(SEARCH("OK",$'+L("protheus")+'2)))',dxf:dxfXlsx({fundo:"A9CE91"})});
+      [["agendor","C9A4E4"],["site","BDD7EE"],["lovable","F8CBAD"]].forEach(([k,cor])=>
+        regras.push({sqref:faixa(k),formula:'$'+L(k)+'2="OK"',dxf:dxfXlsx({negrito:true,fundo:cor})}));
+      return regras;
+    },
     chaveDe:r=>txt(r.id),
-    ler:()=>propostas.map(p=>({
-      id:String(p.id||""), numero:(p.form&&p.form.proposalNumber)||p.numero||"",
-      cliente:p.cliente||"", cnpj:(p.form&&p.form.cnpj)||"",
-      data:(p.form&&p.form.dataProposta)||p.data||"", tipoPessoa:p.tipoPessoa||"PJ",
-      solicitante:(p.form&&p.form.solicitante)||"", telefone:(p.form&&p.form.telefone)||"",
-      email:(p.form&&p.form.email)||"", endereco:(p.form&&p.form.enderecoUnico)||"",
-      objetoSel:p.objetoSel||"", subObjetoSel:p.subObjetoSel||"", salvoEm:p.salvoEm||"",
-      anotacao:limparAnotacao(notasCache[String(p.id)]||"")
-    })),
+    // Sem ID: o NÚMERO exato acha a proposta; número novo ganha "PLAN-<número>"
+    completarChave(c){
+      if(txt(c.id)||!txt(c.numero)) return;
+      const achada=propostas.find(p=>txt((p.form&&p.form.proposalNumber)||p.numero)===txt(c.numero));
+      c.id=achada?String(achada.id):"PLAN-"+txt(c.numero);
+    },
+    semFoto(c,atual){
+      if(c.anotacao!==undefined&&txt(atual.anotacao)) delete c.anotacao;
+    },
+    avisos(plano){
+      const av=[];
+      const historicas=plano.novos.length;
+      if(historicas) av.push("Propostas: "+historicas+" nova(s) só com a capa — entram como histórico, sem linhas de serviço, e não mexem na numeração.");
+      const base=n=>txt(n).replace(/\s*-\s*rev.*$/i,"").replace(/\s+/g,"");
+      const conflitos=[];
+      plano.novos.forEach(n=>{
+        const outra=propostas.find(p=>String(p.id)!==txt(n.campos.id)&&base((p.form&&p.form.proposalNumber)||p.numero)===base(n.campos.numero)
+          &&normCol(p.cliente)!==normCol(n.campos.cliente));
+        if(outra) conflitos.push(txt(n.campos.numero)+": aqui é "+(outra.cliente||"sem cliente")+", na planilha "+(txt(n.campos.cliente)||"sem cliente"));
+      });
+      if(conflitos.length) av.push("Número igual com cliente diferente ("+conflitos.length+") — entram como propostas separadas: "+conflitos.join("; ")+".");
+      return av;
+    },
+    ler:()=>propostas.map(p=>{
+      const o={
+        id:String(p.id||""), numero:(p.form&&p.form.proposalNumber)||p.numero||"",
+        cliente:p.cliente||"", cnpj:(p.form&&p.form.cnpj)||"",
+        data:(p.form&&p.form.dataProposta)||p.data||"", tipoPessoa:p.tipoPessoa||"PJ",
+        solicitante:(p.form&&p.form.solicitante)||"", telefone:(p.form&&p.form.telefone)||"",
+        email:(p.form&&p.form.email)||"", endereco:(p.form&&p.form.enderecoUnico)||"",
+        objetoSel:p.objetoSel||"", subObjetoSel:p.subObjetoSel||"", salvoEm:p.salvoEm||"",
+        anotacao:limparAnotacao(notasCache[String(p.id)]||""), historico:p.historico?"SIM":""
+      };
+      CAMPOS_CONTROLE.forEach(k=>{ o[k]=p[k]||""; });
+      return o;
+    }),
     novo:campos=>Object.assign({numero:"",cliente:"",cnpj:"",data:"",tipoPessoa:"PJ",
-      solicitante:"",telefone:"",email:"",endereco:"",objetoSel:"",subObjetoSel:"",
-      salvoEm:new Date().toISOString()},campos),
+      solicitante:"",telefone:"",email:"",endereco:"",objetoSel:"",subObjetoSel:"",historico:"SIM",
+      salvoEm:txt(campos.data)?new Date(txt(campos.data)+"T12:00:00").toISOString():new Date().toISOString()},campos),
     gravar(lista){
       const antes=new Map(propostas.map(p=>[String(p.id),p]));
       const nova=lista.map(l=>{
@@ -8841,6 +9056,10 @@ const BASES_PLANILHA=[
         p.form.cnpj=l.cnpj; p.form.dataProposta=l.data;
         p.form.solicitante=l.solicitante; p.form.telefone=l.telefone;
         p.form.email=l.email; p.form.enderecoUnico=l.endereco;
+        CAMPOS_CONTROLE.forEach(k=>{ if(txt(l[k])) p[k]=txt(l[k]); else delete p[k]; });
+        // Histórico é proposta sem linha de serviço; com linhas, deixa de ser
+        p.historico=simSN(l.historico)&&!(p.itens||[]).length;
+        if(!p.historico) delete p.historico;
         return p;
       });
       nova.sort((a,b)=>String(b.salvoEm||"").localeCompare(String(a.salvoEm||"")));
@@ -8859,22 +9078,23 @@ const BASES_PLANILHA=[
   },
   {
     aba:"Itens das propostas", arquivo:"propostas-itens-corpus", rotuloChave:"ID DA PROPOSTA e Nº", nome:"itens",
+    congelarCols:2,
     colunas:[
-      {t:"ID DA PROPOSTA", k:"idp", exigida:true, apelidos:["ID_PROPOSTA","ID"]},
-      {t:"Nº", k:"n", exigida:true, apelidos:["N","ITEM","ORDEM"]},
       // Número e cliente vêm da capa: aqui são só pra ler (cabeçalho cinza)
-      {t:"NÚMERO DA PROPOSTA", k:"numero", info:true, apelidos:["PO"]},
-      {t:"CLIENTE", k:"cliente", info:true},
-      {t:"CHAVE", k:"chave"},
-      {t:"DESCRIÇÃO", k:"descricao"},
-      {t:"RESÍDUO", k:"residuo"},
-      {t:"UNIDADE", k:"unidade", unid:true},
-      {t:"VALOR", k:"valor", dinheiro:true},
-      {t:"OBSERVAÇÕES", k:"observacoes", apelidos:["OBS"]},
+      {t:"NÚMERO DA PROPOSTA", k:"numero", info:true, apelidos:["PO"], tipo:"centro", larg:20},
+      {t:"CLIENTE", k:"cliente", info:true, larg:34},
+      {t:"Nº", k:"n", exigida:true, apelidos:["N","ITEM","ORDEM"], tipo:"centro", larg:6},
+      {t:"CHAVE", k:"chave", larg:26},
+      {t:"DESCRIÇÃO", k:"descricao", tipo:"longo", larg:40},
+      {t:"RESÍDUO", k:"residuo", tipo:"longo", larg:30},
+      {t:"UNIDADE", k:"unidade", unid:true, tipo:"centro", larg:10},
+      {t:"VALOR", k:"valor", dinheiro:true, larg:13},
+      {t:"OBSERVAÇÕES", k:"observacoes", apelidos:["OBS"], tipo:"longo", larg:50},
       /* Uso interno, só em linha de veículo: é o dado que vai calibrar o preço
          de viagem (fixo + km) contra o Visa Price. Não sai no .docx. */
       {t:"KM DA ROTA", k:"kmRota", numTexto:true, apelidos:["KM"]},
-      {t:"TEMPO DA ROTA (H)", k:"tempoRota", numTexto:true, apelidos:["TEMPO DA ROTA","TEMPO (H)"]}
+      {t:"TEMPO DA ROTA (H)", k:"tempoRota", numTexto:true, apelidos:["TEMPO DA ROTA","TEMPO (H)"]},
+      {t:"ID DA PROPOSTA", k:"idp", exigida:true, apelidos:["ID_PROPOSTA","ID"], oculta:true, larg:16}
     ],
     chaveDe:r=>(txt(r.idp)&&txt(r.n))?txt(r.idp)+"|"+txt(r.n):"",
     // Item solto, de uma proposta que não existe aqui, não tem onde entrar.
@@ -9526,7 +9746,10 @@ const TEXTO_LEIAME={
     ["• Clientes: quem já recebeu proposta.",0],
     ["• Propostas: uma linha por proposta, com a ANOTAÇÃO da atividade.",0],
     ["• Itens das propostas: uma linha por item, com km e tempo da rota dos veículos (uso interno).",0],
-    ["• No .zip, a pasta fotos/ traz os anexos de cada proposta, numa pasta com o número dela.",0],
+    ["• Propostas: os campos de controle (TIPO DE SERVIÇO, PERÍODO, FREQUÊNCIA, STATUS, PROTHEUS, AGENDOR,",0],
+    ["  SITE / INDICAÇÃO, LOVABLE PROSPECT) voltam pro app. HISTÓRICO = SIM: veio da planilha, só a capa.",0],
+    ["• Linha sem ID com um NÚMERO que já existe atualiza aquela proposta; número novo entra como histórico.",0],
+    ["• No .zip, a pasta fotos/ traz os anexos: fotos/<cliente>/<número da proposta>/.",0],
     ["",0],
     ["PRA A PLANILHA DE CONTROLE",1],
     ["O nome do arquivo (corpus-carteira) e os títulos NÚMERO, CLIENTE, DATA, SOLICITANTE, TELEFONE e",0],
@@ -9563,8 +9786,10 @@ const TEXTO_LEIAME={
   completo:[
     ["PROPOSTAS CORPUS — backup completo",ESTILO.titulo],
     ["",0],
-    ["Este arquivo tem TODOS os dados: clientes, propostas e o custo de todos os parceiros — e uma aba",0],
-    ["escondida com o backup completo do app. Pra mandar só os custos, use a Matriz de custos.",0]
+    ["Este arquivo tem TODOS os dados: as abas da Carteira (clientes, propostas e itens) e as da Matriz",0],
+    ["(custos e catálogos), e uma aba escondida com o backup completo do app. No .zip, ao lado da planilha,",0],
+    ["a pasta fotos/ traz os anexos de cada proposta (fotos/<cliente>/<número>/).",0],
+    ["Pra levar pra outro aparelho: importe o .zip lá. Pra mandar só os custos, use a Matriz de custos.",0]
   ]
 };
 function abaLeiaMe(quando,tipo){
@@ -9925,10 +10150,36 @@ async function planilhaDoTipo(tipo,agora,extra){
 }
 
 /* ---- Os anexos da carteira ----
-   Cada proposta ganha uma pasta com o número dela (fotos/100925-2026/). Duas
-   propostas com o mesmo número não se misturam: a segunda vira "(2)". O
-   caminho de cada arquivo e a chave dele no app vão no pacote escondido — é
-   por ali que a importação devolve cada anexo à proposta certa. */
+   fotos/<CLIENTE>/<número da proposta>/<arquivo>. O cliente é a razão social
+   em maiúsculas; propostas do mesmo CNPJ ficam na mesma pasta, com o nome da
+   mais recente (sem CNPJ, junta pela razão social; sem nenhum dos dois, "SEM
+   CLIENTE"). Dentro do cliente, número repetido vira "(2)". O caminho de cada
+   arquivo e a chave dele no app vão no pacote escondido — é por ali que a
+   importação devolve cada anexo à proposta certa. */
+function pastasDosClientes(){
+  const grupos=new Map();      // chave do grupo -> {nome, quando}
+  const chaveDe=p=>{
+    const doc=so(String((p.form&&p.form.cnpj)||""));
+    if(doc) return "doc:"+doc;
+    const rs=String(p.cliente||(p.form&&p.form.razaoSocial)||"").trim().toUpperCase();
+    return rs?"rs:"+normCol(rs):"sem";
+  };
+  propostas.forEach(p=>{
+    const k=chaveDe(p);
+    const rs=String(p.cliente||(p.form&&p.form.razaoSocial)||"").trim().toUpperCase();
+    const quando=String((p.form&&p.form.dataProposta)||p.data||"")+"|"+String(p.salvoEm||"");
+    const g=grupos.get(k);
+    if(!g||(rs&&quando>g.quando)) grupos.set(k,{nome:rs||(g&&g.nome)||"",quando});
+  });
+  const usados=new Map(), pasta=new Map();
+  grupos.forEach((g,k)=>{
+    const base=nomeDeArquivoSeguro(g.nome)||"SEM CLIENTE";
+    let nome=base, n=2;
+    while(usados.has(nome.toLowerCase())&&usados.get(nome.toLowerCase())!==k) nome=base+" ("+(n++)+")";
+    usados.set(nome.toLowerCase(),k); pasta.set(k,nome);
+  });
+  return p=>pasta.get(chaveDe(p))||"SEM CLIENTE";
+}
 function nomeDeArquivoSeguro(s){
   return String(s||"").replace(/[\\/:*?"<>|\u0000-\u001F]/g,"-").replace(/\s+/g," ").trim().slice(0,120);
 }
@@ -9936,17 +10187,19 @@ async function anexosDasPropostas(){
   let chaves=[];
   try{ chaves=await idbListarPrefixo(IDB_FOTO); }catch(e){ return []; }
   const porId=new Map(propostas.map(p=>[String(p.id),p]));
+  const clienteDe=pastasDosClientes();
   const pastaDe=new Map(), usadas=new Set(), saida=[];
   for(const chave of chaves){
     const id=String(chave).slice(IDB_FOTO.length).split(":")[0];
     const p=porId.get(id);
     if(!p) continue;                       // anexo de rascunho que não virou proposta
     if(!pastaDe.has(id)){
+      const cli=clienteDe(p);
       const base=nomeDeArquivoSeguro((p.form&&p.form.proposalNumber)||p.numero||("sem-numero-"+id));
       let nome=base, n=2;
-      while(usadas.has(nome.toLowerCase())) nome=base+" ("+(n++)+")";
-      usadas.add(nome.toLowerCase());
-      pastaDe.set(id,{nome,arquivos:new Set()});
+      while(usadas.has((cli+"/"+nome).toLowerCase())) nome=base+" ("+(n++)+")";
+      usadas.add((cli+"/"+nome).toLowerCase());
+      pastaDe.set(id,{nome:cli+"/"+nome,arquivos:new Set()});
     }
     let reg;
     try{ reg=await idbGet(chave); }catch(e){ continue; }
@@ -9963,12 +10216,17 @@ async function anexosDasPropostas(){
   return saida;
 }
 const NOME_CARTEIRA="corpus-carteira";
-async function montarCarteira(agora){
+async function montarCarteira(agora){ return montarZipComAnexos("carteira",NOME_CARTEIRA,agora); }
+/* Backup completo: as abas da Carteira e da Matriz, o pacote escondido com
+   tudo e, ao lado da planilha, as fotos — levado pra outro aparelho, nada se
+   perde. */
+async function montarBackupCompleto(agora){ return montarZipComAnexos("completo",ARQUIVOS.completo.nome,agora); }
+async function montarZipComAnexos(tipo,nomeBase,agora){
   const anexos=await anexosDasPropostas();
   const indice=anexos.map(a=>({caminho:a.caminho,chave:a.chave,nome:a.nome,tipo:a.tipo,em:a.em}));
-  const xlsx=await planilhaDoTipo("carteira",agora,{anexos:indice});
+  const xlsx=await planilhaDoTipo(tipo,agora,{anexos:indice});
   const zip=new JSZip();
-  zip.file(NOME_CARTEIRA+".xlsx",xlsx);
+  zip.file(nomeBase+".xlsx",xlsx);
   // Foto e PDF já vêm comprimidos: comprimir de novo só gasta tempo.
   anexos.forEach(a=>zip.file(a.caminho,a.blob,{compression:"STORE",date:a.em?new Date(a.em):agora}));
   const blobZip=await zip.generateAsync({type:"blob",compression:"DEFLATE",mimeType:"application/zip"});
@@ -9986,6 +10244,10 @@ async function exportarArquivo(tipo){
       const c=await montarCarteira(agora);
       blob=c.zip; nome=NOME_CARTEIRA+".zip";
       detalhe=c.nPropostas+" propostas e "+c.nAnexos+" anexo(s)";
+    }else if(tipo==="completo"){
+      const c=await montarBackupCompleto(agora);
+      blob=c.zip; nome=ARQUIVOS.completo.nome+"-"+hojeLocal(agora)+".zip";
+      detalhe="tudo: as abas da Carteira e da Matriz, o backup escondido e "+c.nAnexos+" anexo(s)";
     }else{
       blob=await planilhaDoTipo(tipo,agora);
       nome=ARQUIVOS[tipo].nome+"-"+hojeLocal(agora)+".xlsx";
@@ -10019,7 +10281,7 @@ async function importarArquivo(input){
       const zip=await JSZip.loadAsync(arq);
       const plan=Object.values(zip.files).find(f=>!f.dir&&/\.xlsx$/i.test(f.name)
         &&!/^fotos\//i.test(f.name)&&!/(^|\/)(__MACOSX\/|~\$)/.test(f.name));
-      if(!plan) throw new Error("esse .zip não tem a planilha da Carteira dentro");
+      if(!plan) throw new Error("esse .zip não tem a planilha da Carteira ou do Backup completo dentro");
       abas=await lerXlsxAbas(await plan.async("blob"));
       opc.zip=zip;
     }else abas=/\.csv$/i.test(arq.name)
@@ -10076,7 +10338,7 @@ async function anexosParaVoltar(zip,foto,propostasDepois){
   let i=0;
   for(const f of Object.values(zip.files)){
     if(f.dir||cobertos.has(f.name)) continue;
-    const m=/^fotos\/([^/]+)\/([^/]+)$/.exec(f.name);
+    const m=/^fotos\/(?:[^/]+\/)?([^/]+)\/([^/]+)$/.exec(f.name);
     if(!m) continue;
     const p=porNumero.get(m[1].toLowerCase());
     if(!p) continue;
@@ -10554,7 +10816,18 @@ function medidasTexto(txt,fonte){
   });
   return {palavra,linha};
 }
+/* Proposta de clínica (algum resíduo começando com "RSS"): as larguras do
+   ajuste que o Léo fazia à mão em toda proposta, porque o nome do RSS não
+   cabia na coluna Resíduo. Nas outras, a conta de sempre. */
+const LARGURAS_RSS=[2874,1799,1134,1559,3686];
+function temRSS(itens){ return (itens||[]).some(i=>/^\s*RSS\b/i.test(String(i.residuo||""))); }
+function residuoNoDocx(r){
+  const t=String(r||"");
+  // RSS: o nome inteiro num parágrafo; nos outros, a classe na linha de baixo de verdade
+  return /^\s*RSS\b/i.test(t)?escXml(t.replace(/\s*\n\s*/g," ")):escXmlQuebra(t);
+}
 function larguraColunas(itens){
+  if(temRSS(itens)) return LARGURAS_RSS.slice();
   // Cabeçalho e corpo na mesma família (Arial) — só o peso e o corpo mudam.
   // Sem fator de compensação: Arial mede igual em qualquer navegador, porque
   // resolve pra Liberation Sans, que é metricamente compatível.
@@ -10843,7 +11116,7 @@ async function preencherDocx(tpl,mapa,loop,opts){
       (loop||[]).forEach(it=>{
         let l=modelo.split("{#itens}").join("").split("{/itens}").join("");
         l=l.split("{descricao}").join(escXmlQuebra(it.descricao));
-        l=l.split("{residuo}").join(escXml(it.residuo));
+        l=l.split("{residuo}").join(residuoNoDocx(it.residuo));
         l=l.split("{unidade}").join(escXml(it.unidade));
         l=l.split("{valor}").join(escXml(it.valor));
         l=l.split("{observacoes}").join(escXmlQuebra(quebrarFrases(it.observacoes)));
@@ -11146,18 +11419,40 @@ function pintarEmail(reescrever){
     ajustarAltura(ta);
   }
   const anx=document.getElementById("emailAnexos");
-  anx.textContent=ultimosGerados.length
+  anx.textContent=(ultimosGerados.length
     ? "Anexos: "+ultimosGerados.map(a=>a.nome).join("  ·  ")
-    : "Nenhum arquivo gerado nesta sessão para anexar.";
+    : "Nenhum arquivo gerado nesta sessão para anexar.")+
+    (m.anexoExtra?"\nAnexe também "+m.anexoExtra+".":"");
 }
 /* O e-mail sai em Aptos 11, preto. O mailto: é texto puro — não existe jeito
    de mandar fonte por ele, e o Outlook novo põe o corpo do mailto em Segoe UI
    12 por conta própria. Então o corpo vai pela área de transferência como
    HTML já formatado (cada linha com a fonte escrita nela, que é o que o
    Outlook respeita ao colar), e o mailto abre só com destinatário e assunto. */
+/* Lista e link também: linha que começa com "• " vira item de lista; a linha
+   logo antes de uma lista (o título do grupo) sai em negrito; "Rótulo: https://…"
+   vira o rótulo como link. No mailto, texto puro, os endereços vão por extenso. */
 function htmlDoEmail(texto){
   const estilo="font-family:Aptos,Calibri,Arial,sans-serif;font-size:11pt;color:#000000;margin:0";
-  return String(texto||"").split("\n").map(l=>'<p style="'+estilo+'">'+(l.trim()?escXml(l):"&nbsp;")+"</p>").join("");
+  const linhas=String(texto||"").split("\n");
+  const item=l=>/^\s*•\s+/.test(l);
+  let html="", lista=false;
+  linhas.forEach((l,i)=>{
+    if(item(l)){
+      if(!lista){ html+='<ul style="'+estilo+';padding-left:22px">'; lista=true; }
+      html+='<li style="'+estilo+'">'+escXml(l.replace(/^\s*•\s+/,""))+"</li>";
+      return;
+    }
+    if(lista){ html+="</ul>"; lista=false; }
+    const link=/^([^:]{1,40}):\s*(https?:\/\/\S+)\s*$/.exec(l.trim());
+    let conteudo;
+    if(link) conteudo='<a href="'+escXml(link[2]).replace(/"/g,"&quot;")+'">'+escXml(link[1])+"</a>";
+    else if(l.trim()&&item(linhas[i+1]||"")) conteudo="<b>"+escXml(l)+"</b>";
+    else conteudo=l.trim()?escXml(l):"&nbsp;";
+    html+='<p style="'+estilo+'">'+conteudo+"</p>";
+  });
+  if(lista) html+="</ul>";
+  return html;
 }
 async function copiarEmailFormatado(texto){
   const html=htmlDoEmail(texto);
@@ -11771,6 +12066,40 @@ const MODELOS_EMAIL=[
    corpo:()=>
 "Segue proposta comercial para avaliação, caso esteja de acordo, peço que nos sinalize para darmos andamento ao cadastro e no agendamento dos serviços.\n\n"+
 "Qualquer dúvida, estamos à disposição."},
+
+  /* Pra cliente grande ou que ainda não conhece a Corpus: manda a proposta e
+     apresenta os serviços. Na cópia formatada os títulos saem em negrito, os
+     itens como lista e "Vídeo institucional"/"Site" como links (htmlDoEmail). */
+  {id:"novo", rot:"Proposta – cliente novo", quando:["proposta","ambos"], anexoExtra:"a apresentação da Corpus (PDF)",
+   assunto:a=>assuntoEmail("Proposta",a),
+   corpo:()=>
+"Segue a proposta comercial para avaliação. Caso esteja de acordo, peço que nos sinalize para darmos andamento ao cadastro e ao agendamento dos serviços.\n\n"+
+"Envio também a nossa apresentação, para vocês conhecerem um pouco mais sobre o Grupo Corpus. Abaixo, os principais serviços que podemos oferecer:\n\n"+
+"Gestão e Valorização de Resíduos\n"+
+"• Gerenciamento total de resíduos líquidos e sólidos – Classes I e II (coleta, transporte e destinação final);\n"+
+"• Valorização e comercialização de resíduos (papelão, plástico, big bag, sucata metálica, pallets, entre outros);\n"+
+"• Operação de unidades de valorização de resíduos, incluindo aterro sanitário;\n"+
+"• Transbordo de resíduos;\n"+
+"• Remoção de passivos ambientais.\n\n"+
+"Serviços Ambientais e Industriais\n"+
+"• Limpeza e conservação de plantas industriais, rodovias e áreas corporativas;\n"+
+"• Limpezas técnicas, especiais e industriais;\n"+
+"• Limpeza técnica predial e serviços gerais;\n"+
+"• Desobstrução de redes industriais e de efluentes;\n"+
+"• Esgotamento de efluentes Classes I e II (vácuo, tanques e sistemas industriais);\n"+
+"• Recuperação de áreas degradadas.\n\n"+
+"Operação de Equipamentos e Infraestrutura\n"+
+"• Caminhões a vácuo, hipervácuo, hidrojato, hidrovácuo, torpedo e limpa-fossa;\n"+
+"• Fornecimento de caminhão-pipa;\n"+
+"• Operação de equipamentos (dragas, bobcat, retroescavadeiras, escavadeiras hidráulicas e pás carregadeiras);\n"+
+"• Disponibilização de máquinas e caminhões com operadores.\n\n"+
+"Serviços Urbanos e Operacionais\n"+
+"• Coleta mecanizada e subterrânea (tecnologia SOTKON);\n"+
+"• Limpeza mecanizada (vassoura mecânica e capinadeira);\n"+
+"• Manutenção de áreas verdes (paisagismo, projetos, supressão, reflorestamento e tratamento fitossanitário).\n\n"+
+"Vídeo institucional: https://www.youtube.com/watch?v=4o-RyonZCRk\n"+
+"Site: https://corpus.com.br/\n\n"+
+"Ficamos à disposição para qualquer dúvida e para agendar uma reunião, presencial ou online, para detalharmos nossas soluções e avaliarmos oportunidades de parceria."},
 
   {id:"aceite", rot:"Aceite", quando:["aceite"],
    assunto:a=>assuntoEmail("Proposta",a),
@@ -12570,6 +12899,7 @@ function pedirConfirmacao(tipo){
   const titulo=tipo==="proposta"?"Gerar a Proposta?":tipo==="aceite"?"Gerar o Aceite?":"Gerar Proposta e Aceite?";
   const linhas=[`Nº ${c.mapa.proposta_numero}`, c.rs];
   if(tipo!=="aceite") linhas.push(`${qtd} ${qtd===1?"linha de serviço":"linhas de serviço"}`);
+  if(tipo!=="proposta") linhas.push("Aceite com a data de hoje: "+new Date().toLocaleDateString("pt-BR"));
   const av=document.getElementById("confAvisos");
   const pend=(tipo!=="aceite")?pendenciasDaProposta():[];
   if(av){
@@ -12597,33 +12927,87 @@ document.getElementById("confOk").onclick=()=>{
    faturamento — ali interessa todo mundo que fala pela empresa. A Proposta é
    endereçada a uma pessoa só, o responsável. Mesmo modelo de placeholder nos
    dois, então a diferença é feita aqui, na hora de preencher. */
+/* O Aceite sai com a data do dia em que é gerado (o cliente aprova uma semana
+   depois e o documento não pode vir com a data antiga). A proposta salva
+   continua com a dela: aqui só muda o que vai no arquivo do Aceite. */
 function mapaAceite(mapa){
   const c=contatosParaDocumento();
-  return Object.assign({},mapa,{contato_nome:c.nomes,telefone:c.fones});
+  const d=new Date();
+  return Object.assign({},mapa,{contato_nome:c.nomes,telefone:c.fones,
+    dia:String(d.getDate()).padStart(2,"0"),mes:MESES[d.getMonth()],ano:String(d.getFullYear()),
+    data:d.toLocaleDateString("pt-BR")});
 }
-async function gerarProposta(){const c=checar(true);if(!c)return;c.st.textContent="Gerando...";
+/* ---- Revisão no nome do arquivo ----
+   Gerar de novo uma proposta que já virou documento pergunta se é revisão e
+   sugere a próxima (REV1, REV2...). Só o nome do arquivo muda; o número da
+   proposta e a sequência não andam. O Aceite segue o sufixo da última
+   proposta gerada. */
+function propostaJaGerada(){
+  return propostas.find(p=>p.id===propostaAtualId&&!p.historico)||null;
+}
+function numeroDaRevisao(t){ const m=/(\d+)/.exec(String(t||"")); return m?Number(m[1]):0; }
+function perguntarRevisao(sugestao){
+  return new Promise(resolve=>{
+    const caixa=document.getElementById("modalTexto");
+    const sim=document.getElementById("textoSim"), nao=document.getElementById("textoNao");
+    const campo=document.getElementById("textoValor");
+    const rotSim=sim.textContent, rotNao=nao.textContent;
+    document.getElementById("textoTitulo").textContent="Marcar como revisão?";
+    document.getElementById("textoAjuda").textContent="Esta proposta já virou documento antes. Com revisão, o arquivo sai "+
+      "\"<número> - <cliente> - "+sugestao+".docx\" (o Aceite também). O número da proposta não muda.";
+    campo.value=sugestao;
+    sim.textContent="Marcar revisão"; nao.textContent="Não, nome de sempre";
+    const fechar=r=>{ caixa.classList.add("oculto"); sim.onclick=nao.onclick=campo.onkeydown=null;
+      sim.textContent=rotSim; nao.textContent=rotNao; resolve(r); };
+    sim.onclick=()=>fechar(campo.value.trim());
+    nao.onclick=()=>fechar("");
+    campo.onkeydown=ev=>{ if(ev.key==="Enter") fechar(campo.value.trim()); };
+    caixa.classList.remove("oculto");
+    setTimeout(()=>{ campo.focus(); campo.select(); },50);
+  });
+}
+async function revisaoAoGerar(){
+  const p=propostaJaGerada();
+  if(!p) return {rev:"",perguntou:false};
+  const rev=await perguntarRevisao("REV"+((Number(p.revN)||0)+1));
+  return {rev,perguntou:true};
+}
+function sufixoRev(rev){ return rev?" - "+rev:""; }
+function nomeSeguro(t){ return String(t).replace(/[\\/:*?"<>|]/g,"-"); }
+// O que a revisão deixa guardado na proposta: o sufixo do último arquivo e o maior número já usado
+function dadosDaRevisao(r){
+  const p=propostaJaGerada()||{};
+  if(!r.perguntou) return {};
+  return {revAtual:r.rev, revN:Math.max(Number(p.revN)||0,numeroDaRevisao(r.rev))};
+}
+async function gerarProposta(){const c=checar(true);if(!c)return;
+  const r=await revisaoAoGerar();
+  c.st.textContent="Gerando...";
   try{const b=await preencherDocx(TPL_P,c.mapa,itens);
-    const n=`${c.mapa.proposta_numero} - ${c.rs}.docx`.replace(/[\\/:*?"<>|]/g,"-");
+    const n=nomeSeguro(`${c.mapa.proposta_numero} - ${c.rs}${sufixoRev(r.rev)}.docx`);
     const pasta=await baixar(b,n,"proposta");
-    salvarPropostaAtual();c.st.textContent="";
+    salvarPropostaAtual(dadosDaRevisao(r));c.st.textContent="";
     mostrarPronto([{blob:b,nome:n,pasta}]);
   }catch(e){console.error(e);c.st.textContent="";avisar("Não consegui montar o arquivo. Detalhe técnico: "+(e&&e.message?e.message:e));}}
 async function gerarAceite(){const c=checar(false);if(!c)return;c.st.textContent="Gerando...";
   try{const b=await preencherDocx(TPL_A,mapaAceite(c.mapa),null);
-    const n=`Aceite de Proposta ${c.mapa.proposta_numero} - ${c.rs}.docx`.replace(/[\\/:*?"<>|]/g,"-");
+    const rev=(propostaJaGerada()||{}).revAtual||"";
+    const n=nomeSeguro(`Aceite de Proposta ${c.mapa.proposta_numero} - ${c.rs}${sufixoRev(rev)}.docx`);
     const pasta=await baixar(b,n,"aceite");
     salvarPropostaAtual();c.st.textContent="";
     mostrarPronto([{blob:b,nome:n,pasta}]);
   }catch(e){console.error(e);c.st.textContent="";avisar("Não consegui montar o arquivo. Detalhe técnico: "+(e&&e.message?e.message:e));}}
-async function gerarAmbos(){const c=checar(true);if(!c)return;c.st.textContent="Gerando...";
+async function gerarAmbos(){const c=checar(true);if(!c)return;
+  const r=await revisaoAoGerar();
+  c.st.textContent="Gerando...";
   try{const bp=await preencherDocx(TPL_P,c.mapa,itens),
             ba=await preencherDocx(TPL_A,mapaAceite(c.mapa),null);
-    const base=`${c.mapa.proposta_numero} - ${c.rs}`.replace(/[\\/:*?"<>|]/g,"-");
+    const base=nomeSeguro(`${c.mapa.proposta_numero} - ${c.rs}${sufixoRev(r.rev)}`);
     const nomeP=`${base}.docx`, nomeA=`Aceite de Proposta ${base}.docx`;
     // Cada um vai pra sua pasta
     const pp=await baixar(bp,nomeP,"proposta");
     const pa=await baixar(ba,nomeA,"aceite");
-    salvarPropostaAtual();c.st.textContent="";
+    salvarPropostaAtual(dadosDaRevisao(r));c.st.textContent="";
     mostrarPronto([{blob:bp,nome:nomeP,pasta:pp},{blob:ba,nome:nomeA,pasta:pa}]);
   }catch(e){console.error(e);c.st.textContent="";avisar("Não consegui montar o arquivo. Detalhe técnico: "+(e&&e.message?e.message:e));}}
 
