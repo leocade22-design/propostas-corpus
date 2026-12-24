@@ -1809,8 +1809,11 @@ const VEICULOS=[
  {n:"Caminhão Vácuo",c:"Valor por viagem realizada.",e:"Valor por hora dedicada do equipamento. Cobrança mínima 3h."},
  {n:"Caminhão Hidrovácuo",c:"Valor por viagem realizada. Incluso: torpedo para limpeza e desobstrução.",e:"Valor por hora dedicada do equipamento. Cobrança mínima 3h. Incluso: torpedo para limpeza e desobstrução."},
  {n:"Caminhão Hipervácuo",c:"Valor por viagem realizada. Incluso: torpedo para limpeza e desobstrução.",e:"Valor por hora dedicada do equipamento. Cobrança mínima 3h. Incluso: torpedo para limpeza e desobstrução."},
- {n:"Carreta Tanque",c:"Valor por viagem realizada.",e:"Valor por viagem realizada."}];
-const UNI_MOD={"POR COLETA":"Viagem","POR EQUIPAMENTO":"Hora","POR KG":"Kg"};
+ {n:"Carreta Tanque",c:"Valor por viagem realizada.",e:null}];
+/* Cada modalidade tem a sua unidade e a sua observação (OBS. POR COLETA → c,
+   POR HORA → e, POR DIÁRIA → di). Modalidade sem observação sai sem
+   observação: o texto de outra modalidade falaria de outra unidade. */
+const UNI_MOD={"POR COLETA":"Viagem","POR EQUIPAMENTO":"Hora","POR DIÁRIA":"Diária","POR KG":"Kg"};
 const RES_II=[
  {n:"Comum/Orgânico - Classe II",o:"Tratamento: Aterro Classe II."},
  {n:"Não Recicláveis - Classe II",o:"Tratamento: Aterro Classe II."},
@@ -3191,7 +3194,7 @@ function fluxo(){
     sel.veics=sel.veics||[];
     renderPasso("passo2","Classe",["CLASSE IIA E IIB","CLASSE I"],sel.classe,
       v=>{sel.classe=v;fluxo();});
-    if(sel.classe) renderPasso("passo3","Modalidade",["POR COLETA","POR EQUIPAMENTO","POR KG"],sel.mod,
+    if(sel.classe) renderPasso("passo3","Modalidade",["POR COLETA","POR EQUIPAMENTO","POR DIÁRIA","POR KG"],sel.mod,
       v=>{sel.mod=v;fluxo();});
     else esconderPassos(3);
     if(sel.classe&&sel.mod) renderPasso("passo4","Veículos",listaVeiculos().map(v=>v.n),sel.veics,
@@ -3283,6 +3286,11 @@ function classeDoResiduo(nome){
 function quebrarClasseResiduo(s){
   return String(s??"").replace(/\s-\s(Classe\s(?:I|II))$/,"\n- $1");
 }
+function obsDaModalidade(v,mod){
+  if(mod==="POR EQUIPAMENTO") return v.e||"";
+  if(mod==="POR DIÁRIA") return v.di||"";
+  return v.c||"";        // POR COLETA e POR KG (no POR KG sai só o detalhe do veículo)
+}
 function quebrarTamanhoLocacao(s){
   return String(s??"").replace(/\s-\s(\d+\S*)$/,"\n- $1");
 }
@@ -3303,6 +3311,7 @@ function montarLinhas(){
   }).map(l=>{
     // Observação escolhida pelo usuário vence a de fábrica. Vem antes do link
     // customizado só por ordem de leitura; as duas coisas não se cruzam.
+    if(tipoLinha(l.chave)==="veic") return l;
     const op=obsPadraoDe(l.chave);
     return op!==null?Object.assign({},l,{obsBase:op}):l;
   }).map(l=>{
@@ -3339,7 +3348,7 @@ function montarLinhasBase(){
         rotulo:total>1?nome+" ("+n+" de "+total+")":undefined,
         descricao:`${nomeCategoria(c)}\n${cl} - ${sel.mod} -\n${nome}`, residuo:"-",
         unidade:UNI_MOD[sel.mod]||"",
-        obsBase:(sel.mod==="POR EQUIPAMENTO"&&v.e)?v.e:(v.c||"")};
+        obsBase:obsDaModalidade(v,sel.mod)};
     });
   }
   if(c==="DESTINAÇÃO FINAL DE RESÍDUOS"){
@@ -3387,10 +3396,12 @@ function montarLinhasBase(){
     if(!sel.locs||!sel.locs.length) return [];
     return sel.locs.map(nome=>{
       const l=listaLocacoes().find(x=>x.n===nome)||{n:nome};
+      // Mensal ou diária: escolhido na linha (montarOpcoesLoc); sem diária cadastrada, só mensal
+      const modo=modoLocacao(nome);
       // Sem descrição cadastrada, sai "DISPON. <nome>" — descrição em branco
       // deixava a coluna vazia no documento.
       return {chave:"loc:"+nome, nome, descricao:quebrarTamanhoLocacao(l.d||("DISPON. "+l.n)), residuo:"-",
-        unidade:"Un.", obsBase:l.o||OBS_LOC};
+        unidade:modo==="diaria"?"Diária":"Mês", modoLoc:modo, obsBase:l.o||OBS_LOC};
     });
   }
   if(c==="MANUTENÇÃO DE ÁREAS VERDES"||c==="LIMPEZA INDUSTRIAL"){
@@ -3549,6 +3560,78 @@ function montarOpcoesReci(alvo,linha,campoValor,campoUnidade){
   if(busca){ busca.oninput=filtrar; filtrar(); }
   return true;
 }
+/* ---- Locação: mensal ou diária ----
+   Diária não é o mensal dividido por 30 (sai mais cara): são dois valores
+   cadastrados. A linha nasce no mensal; com diária cadastrada, dá pra trocar. */
+function mensalish(u){ return /^(mensal|m[eê]s|un|un\.|unid\.?|unidade|und)?$/i.test(String(u||"").trim()); }
+function valorLocacao(nome,modo){
+  const p=precoSalvo("loc:"+nome)||{};
+  if(modo==="diaria") return p.diaria||(/^di[aá]ria$/i.test(p.u||"")?p.v:"")||"";
+  return p.mensal||(mensalish(p.u)?p.v:"")||"";
+}
+function modoLocacao(nome){
+  const m=(sel.locModo||{})[nome];
+  return (m==="diaria"&&valorLocacao(nome,"diaria"))?"diaria":"mensal";
+}
+function montarOpcoesLoc(alvo,linha){
+  if(tipoLinha(linha.chave)!=="loc") return false;
+  const mensal=valorLocacao(linha.nome,"mensal"), diaria=valorLocacao(linha.nome,"diaria");
+  alvo.innerHTML="";
+  const t=document.createElement("div");
+  t.className="titulo";
+  t.textContent=diaria?"Cobrar por mês ou por diária?":"Valor mensal (sem diária cadastrada pra este equipamento):";
+  alvo.appendChild(t);
+  const box=document.createElement("div");
+  box.className="opcoes";
+  [["mensal","Mensal",mensal,"Mês"],["diaria","Diária",diaria,"Diária"]].forEach(([modo,rot,v,u])=>{
+    if(modo==="diaria"&&!diaria) return;
+    const b=document.createElement("button");
+    b.type="button";
+    if(linha.modoLoc===modo) b.className="fixado";
+    b.innerHTML='<b></b><span class="c"></span>';
+    b.querySelector("b").textContent=rot+(v?" — R$ "+v:" — sem valor cadastrado");
+    b.querySelector(".c").textContent=(linha.modoLoc===modo?"nesta linha · ":"")+"unidade "+u+" · valor do cadastro, sem BDI";
+    b.onclick=()=>{
+      if(linha.modoLoc===modo) return;
+      sel.locModo=sel.locModo||{}; sel.locModo[linha.nome]=modo;
+      const k=linha.id||linha.chave;
+      delete valorPorChave[k]; delete unidadePorChave[k];
+      renderLinhasValores();
+    };
+    box.appendChild(b);
+  });
+  alvo.appendChild(box);
+  return true;
+}
+/* Veículo por diária com mais de uma capacidade (10 e 12 m³): a diária de
+   cada uma, pra escolher. Com uma só o campo já nasce preenchido. */
+function diariasDoVeiculo(nome){
+  const f=fichas["veic:"+nome]||{};
+  return (Array.isArray(f.caps)?f.caps:[]).filter(c=>c&&String(c.d||"").trim());
+}
+function montarOpcoesDiaria(alvo,linha,campoValor){
+  if(tipoLinha(linha.chave)!=="veic"||!/POR DIÁRIA/.test(linha.descricao||"")) return false;
+  const ds=diariasDoVeiculo(linha.nome);
+  if(ds.length<2) return false;
+  alvo.innerHTML="";
+  const t=document.createElement("div");
+  t.className="titulo";
+  t.textContent="Diária de qual modelo?";
+  alvo.appendChild(t);
+  const box=document.createElement("div");
+  box.className="opcoes";
+  ds.forEach(c=>{
+    const b=document.createElement("button");
+    b.type="button";
+    b.innerHTML='<b></b><span class="c"></span>';
+    b.querySelector("b").textContent=(c.c||"sem capacidade")+" — R$ "+c.d+"/dia";
+    b.querySelector(".c").textContent="tocar pra usar esta diária";
+    b.onclick=()=>{ campoValor.value=c.d; campoValor.dispatchEvent(new Event("input")); };
+    box.appendChild(b);
+  });
+  alvo.appendChild(box);
+  return true;
+}
 /* Mesmo gesto dos recicláveis, aplicado à mão de obra: com uma variação só o
    app preenche sozinho; com duas ou mais, preencher seria chutar qual — então
    ele mostra as duas e quem escolhe é quem está montando a proposta. */
@@ -3702,6 +3785,8 @@ function montarSugestoesCusto(alvo,linha,campoValor,leUnidade,campoUnidade){
     return;
   }
   if(montarOpcoesReci(alvo,linha,campoValor,campoUnidade)){ oferecerLink(alvo,linha); return; }
+  if(montarOpcoesLoc(alvo,linha)) return;
+  if(montarOpcoesDiaria(alvo,linha,campoValor)) return;
   // Mão de obra não tem linha de custo de parceiro pra linkar: o valor é da casa.
   if(montarOpcoesCargo(alvo,linha,campoValor)) return;
   alvo.innerHTML="";
@@ -3814,6 +3899,16 @@ function renderLinhasValores(){
     if(tipoLinha(l.chave)==="cargo"){
       const lista=precosCargo(l.nome);
       salvo=(lista.length===1&&lista[0].diaria)?{v:lista[0].diaria,u:salvo.u||""}:{};
+    }
+    // Locação: o valor do modo escolhido, como está cadastrado (sem BDI)
+    if(tipoLinha(l.chave)==="loc"){
+      const v=valorLocacao(l.nome,l.modoLoc);
+      salvo={v:v||"", u:l.unidade};
+    }
+    // Veículo por diária: a diária da ficha, quando há uma só
+    if(tipoLinha(l.chave)==="veic"&&/POR DIÁRIA/.test(l.descricao||"")){
+      const ds=diariasDoVeiculo(l.nome);
+      salvo=ds.length===1?{v:ds[0].d,u:"Diária"}:{u:"Diária"};
     }
     // Link manual por último: é escolha explícita e vence qualquer sugestão.
     const lkPreco=custoVinculado(l.chave);
@@ -4260,7 +4355,7 @@ const UNIDADES_POR_TIPO={
   res:["KG","Tonelada","Unidade","M³"],
   reci:["KG","Tonelada","Unidade"],
   cargo:["Diária","Mensal","Hora"],
-  loc:["Un.","Mensal","Diária"],
+  loc:["Mês","Diária","Un."],
   cat:["Serviço","Mensal","Hora"]
 };
 function tipoLinha(chave){return String(chave||"").split(":")[0];}
@@ -4271,6 +4366,7 @@ function tipoLinha(chave){return String(chave||"").split(":")[0];}
 // Word também mostra), então é dali que se lê pra saber qual mostrar.
 function unidadesSugeridas(chave,descricao){
   if(tipoLinha(chave)==="veic"){
+    if(/POR DIÁRIA/.test(descricao||"")) return ["Diária"];
     return /POR EQUIPAMENTO/.test(descricao||"")?["Hora","Diária"]:["Viagem"];
   }
   return UNIDADES_POR_TIPO[tipoLinha(chave)]||["Viagem","KG","Tonelada"];
@@ -4442,6 +4538,7 @@ function fraseVeiculo(unidade,detalhe){
 // Junta a frase da unidade com o texto de fábrica do catálogo, uma por linha.
 function comporObs(chave,unidade,base,freq){
   if(tipoLinha(chave)==="veic"){
+    if(!String(base||"").trim()) return linhaFrequencia(freq)||"";
     const detalhe=detalheVeiculo(base);
     return [linhaFrequencia(freq),fraseVeiculo(unidade,detalhe),detalhe].filter(Boolean).join("\n");
   }
@@ -4801,7 +4898,8 @@ function listaCargos(){return mesclar(CARGOS.map(n=>({n})),catalogo.cargos).map(
 // Cada tipo tem seus campos próprios; o editor é o mesmo pra todos.
 const TIPOS_CAT={
   veiculos:{titulo:"Veículos",base:()=>VEICULOS,lista:()=>listaVeiculos(),
-    campos:[{k:"n",r:"Nome do veículo"},{k:"c",r:"Observação (por coleta/viagem)"},{k:"e",r:"Observação (por equipamento/hora)"}]},
+    campos:[{k:"n",r:"Nome do veículo"},{k:"c",r:"Observação (por coleta/viagem)"},{k:"e",r:"Observação (por equipamento/hora)"},
+            {k:"di",r:"Observação (por diária)"}]},
   residuos2:{titulo:"Resíduos Classe II",base:()=>RES_II,lista:()=>listaResiduos("CLASSE II"),
     campos:[{k:"n",r:"Nome do resíduo"},{k:"o",r:"Observação / tratamento"}]},
   residuos1:{titulo:"Resíduos Classe I",base:()=>RES_I,lista:()=>listaResiduos("CLASSE I"),
@@ -4962,7 +5060,12 @@ function renderListaCatalogo(){
         <button class="btn-mini">editar</button>
         <button class="btn-rem">remover</button></div>`;
     div.querySelector(".nome").textContent=item.n;
-    const detalhe=def.campos.slice(1).map(c=>item[c.k]).filter(Boolean).join(" · ");
+    /* Cada texto com o nome do campo na frente. Antes eram os textos soltos
+       separados por " · " — e copiar essa linha pra outro veículo gravou
+       "Valor por viagem realizada. · Valor por viagem realizada." como se
+       fosse uma observação só (a Carreta Basculante). */
+    const ROT_CAMPO={c:"coleta",e:"hora",di:"diária",o:"obs.",d:"descrição"};
+    const detalhe=def.campos.slice(1).filter(c=>item[c.k]).map(c=>(ROT_CAMPO[c.k]||c.k)+": "+item[c.k]).join("  |  ");
     div.querySelector(".detalhe").textContent=detalhe;
     div.querySelectorAll("button")[0].onclick=()=>{
       editandoCat=Object.assign({},item); renderCamposCatalogo();
@@ -6179,8 +6282,41 @@ function migrarCatalogoV2(){
   if(obs||mais.obs) gravarObsPadrao();
   if(mais.fichas) gravarFichas();
 }
-// Equipamentos, mão de obra e frota (preenchida mais abaixo, junto dessas abas)
-function migrarCatalogoV2Itens(){ return {}; }
+/* Equipamentos: VALOR + UNID. viram MENSAL (ou DIÁRIA). A varredeira passa
+   de equipamento a veículo. Veículos: texto repetido com " · " volta a ser um
+   só, e observação gravada na modalidade errada vai pra certa (texto de
+   diária em POR HORA → POR DIÁRIA; texto de viagem em POR HORA sai). */
+function migrarCatalogoV2Itens(){
+  const r={};
+  Object.values(precos.loc||{}).forEach(p=>{
+    if(!p||p.v===undefined) return;
+    if(/^di[aá]ria$/i.test(p.u||"")){ if(!p.diaria) p.diaria=p.v; }
+    else if(mensalish(p.u)){ if(!p.mensal) p.mensal=p.v; }
+    else return;                       // unidade que não é mês nem diária: fica como está
+    delete p.v; delete p.u; r.pre=true;
+  });
+  if(!catalogo.v2Varredeira){
+    const loc=itensDoCatalogo("locacoes").find(x=>/varredeira/i.test(x.n));
+    if(loc){
+      const nomeV="Varredeira Mecanizada";
+      if(!itensDoCatalogo("veiculos").some(x=>normCol(x.n)===normCol(nomeV)))
+        (catalogo.veiculos=catalogo.veiculos||[]).push({n:nomeV});
+      catalogo.ocultos=[...new Set((catalogo.ocultos||[]).concat([loc.n]))];
+      const f=fichas["veic:"+nomeV]||{km:"",caps:[],obs:""};
+      if(!f.obs&&loc.o){ f.obs="Texto antigo da proposta: "+loc.o; fichas["veic:"+nomeV]=f; r.fichas=true; }
+    }
+    catalogo.v2Varredeira=true; r.cat=true;
+  }
+  (catalogo.veiculos||[]).forEach(v=>{
+    ["c","e","di"].forEach(k=>{
+      const m=/^(.+?)\s+·\s+\1$/.exec(txt(v[k]));
+      if(m){ v[k]=m[1]; r.cat=true; }
+    });
+    if(v.e&&/^valor por di[aá]ria/i.test(v.e)){ if(!v.di) v.di=v.e; delete v.e; r.cat=true; }
+    else if(v.e&&/^valor por viagem/i.test(v.e)){ delete v.e; r.cat=true; }
+  });
+  return r;
+}
 // A chave da linha ("reci:Papel/Papelão") é a mesma coisa que o app já usa pra
 // guardar valor digitado, observação e unidade durante a montagem da proposta.
 function precoSalvo(chave){
@@ -6281,7 +6417,7 @@ function guardarPreco(tipo,nome,dados){
   // med e oi são ficha interna do equipamento (medidas e anotação de operação).
   // Ficam guardados aqui junto do preço porque é a mesma peça, mas NUNCA são
   // lidos por montarLinhas() — só `o` alimenta a observação que vai pro cliente.
-  const limpo_campos=["v","u","o","med","oi","mensal"];
+  const limpo_campos=["v","u","o","med","oi","mensal","diaria"];
   limpo_campos.forEach(k=>{ if(dados[k]&&String(dados[k]).trim()) limpo[k]=String(dados[k]).trim(); });
   if(Object.keys(limpo).length) precos[tipo][nome]=limpo;
   else delete precos[tipo][nome];   // esvaziou tudo: volta a ser item sem preço
@@ -6295,9 +6431,7 @@ function atualizarBadgesPrecos(){
   const r=document.getElementById("badgeReci");
   if(r) r.textContent=listaReciclaveis().filter(x=>precosReci(x.n).length).length;
   const e=document.getElementById("badgeEquip");
-  if(e) e.textContent=listaLocacoes().filter(x=>{
-    const p=precoSalvo("loc:"+x.n); return p&&p.v;
-  }).length;
+  if(e) e.textContent=listaLocacoes().filter(x=>valorLocacao(x.n,"mensal")||valorLocacao(x.n,"diaria")).length;
   const c=document.getElementById("badgeCargos");
   if(c) c.textContent=listaCargos().filter(n=>{
     return precosCargo(n).length;
@@ -6343,7 +6477,8 @@ function montarCatalogoPrecos(cfg){
     const p=precoSalvo(cfg.tipo+":"+x.n)||{};
     const aberto=precoAberto[cfg.tipo]===x.n;
     const div=document.createElement("div");
-    div.className="mat-linha"+(aberto?" aberto":"")+(p.v?" tem-preco":"");
+    const temValor=g=>!!(g.mensal||g.diaria||g.v);
+    div.className="mat-linha"+(aberto?" aberto":"")+(temValor(p)?" tem-preco":"");
     div.innerHTML='<div class="mat-cab"><span class="mat-nome"></span><span class="mat-resumo"></span></div>'+
                   (aberto?'<div class="mat-corpo"></div>':'');
     el.appendChild(div);
@@ -6351,30 +6486,34 @@ function montarCatalogoPrecos(cfg){
     /* Atualiza só o texto do resumo, sem redesenhar a linha. É deliberado:
        redesenhar a cada tecla tiraria o foco do campo no meio da digitação. */
     const pintarResumo=()=>{
-      const g=precoSalvo(cfg.tipo+":"+x.n)||{};
+      const m=valorLocacao(x.n,"mensal"), d=valorLocacao(x.n,"diaria");
       div.querySelector(".mat-resumo").textContent=
-        g.v ? "R$ "+g.v+(g.u?"/"+g.u:"") : "sem preço";
-      div.classList.toggle("tem-preco",!!g.v);
+        (m||d)?[m?"R$ "+m+"/mês":"",d?"R$ "+d+"/dia":""].filter(Boolean).join(" · "):"sem preço";
+      div.classList.toggle("tem-preco",!!(m||d));
     };
     pintarResumo();
     div.querySelector(".mat-cab").onclick=()=>abrirItemPreco(cfg.tipo,x.n,redesenhar);
     if(!aberto) return;
 
     const corpo=div.querySelector(".mat-corpo");
+    /* Mensal e diária são dois valores (a diária não é o mensal ÷ 30). Vão
+       pra proposta como estão, sem BDI; a proposta pergunta qual usar. */
     corpo.innerHTML=
-      `<div class="preco-campos">
-         <div class="campo-calc">
-           <input type="text" inputmode="numeric" placeholder="0,00" data-c="v">
-           <button class="abre-calc" title="Calculadora">${ICONE_CALC}</button>
-         </div>
-         <input type="text" placeholder="unid." data-c="u">
+      `<div class="ficha-grade">
+         <div><label>Mensal (R$)</label>
+           <div class="campo-calc">
+             <input type="text" inputmode="numeric" placeholder="0,00" data-c="mensal">
+             <button class="abre-calc" title="Calculadora">${ICONE_CALC}</button>
+           </div></div>
+         <div><label>Diária (R$)</label>
+           <input type="text" inputmode="numeric" placeholder="0,00" data-c="diaria"></div>
        </div>
-       <div class="sugestoes na-linha" data-c="unidades"></div>
+       <label>Observação que vai na proposta</label>
        <textarea rows="1" data-c="o"></textarea>
        <div class="ficha-equip"></div>`;
-    const iv=corpo.querySelector('[data-c="v"]'), iu=corpo.querySelector('[data-c="u"]'),
+    const iv=corpo.querySelector('[data-c="mensal"]'), idi=corpo.querySelector('[data-c="diaria"]'),
           io=corpo.querySelector('[data-c="o"]');
-    iv.value=p.v||""; iu.value=p.u||"";
+    iv.value=valorLocacao(x.n,"mensal"); idi.value=valorLocacao(x.n,"diaria");
     // A observação de fábrica fica como placeholder, não como valor: assim só
     // vai pro arquivo salvo o que for realmente escrito à mão. Preenchendo o
     // campo, qualquer mexida no preço gravava junto o texto padrão como se
@@ -6399,28 +6538,16 @@ function montarCatalogoPrecos(cfg){
       ajustarAltura(ioi);
     }
     const salvar=()=>{
-      guardarPreco(cfg.tipo,x.n,{v:iv.value,u:iu.value,o:io.value,
+      guardarPreco(cfg.tipo,x.n,{mensal:iv.value,diaria:idi.value,o:io.value,
         med:imed?imed.value:p.med, oi:ioi?ioi.value:p.oi});
       pintarResumo();
     };
     iv.oninput=()=>{mascaraValor(iv);salvar();};
-    iu.oninput=()=>{salvar();montarUnid();};
+    idi.oninput=()=>{mascaraValor(idi);salvar();};
     io.oninput=()=>{ajustarAltura(io);salvar();};
     if(imed) imed.oninput=salvar;
     if(ioi) ioi.oninput=()=>{ajustarAltura(ioi);salvar();};
     corpo.querySelector(".abre-calc").onclick=()=>abrirCalc(iv);
-    const montarUnid=()=>{
-      const chips=corpo.querySelector('[data-c="unidades"]');
-      chips.innerHTML="";
-      cfg.unidades.forEach(u=>{
-        const b=document.createElement("button");
-        b.type="button"; b.textContent=u;
-        if(iu.value.trim().toLowerCase()===u.toLowerCase()) b.className="ativa";
-        b.onclick=()=>{iu.value=u;salvar();montarUnid();};
-        chips.appendChild(b);
-      });
-    };
-    montarUnid();
   });
 }
 /* ---- Aba Recicláveis ----
@@ -7974,6 +8101,7 @@ function planoPlanilha(parte,linhas,foto){
     });
     const marcado=/^(sim|s|x|excluir|1)$/.test(normCol(cab.excluir===null?"":bruta[cab.excluir]));
     if(erro){ plano.ignoradas.push({n:nLinha,por:erro}); continue; }
+    if(parte.normalizarCampos) parte.normalizarCampos(campos);
     const chave=parte.chaveDe(campos);
     if(!chave){ if(trouxe||marcado) plano.ignoradas.push({n:nLinha,por:"sem "+parte.rotuloChave}); continue; }
     if(vistos.has(chave)){ plano.ignoradas.push({n:nLinha,por:"repetida"}); continue; }
@@ -8309,42 +8437,76 @@ const BASES_PLANILHA=[
 },
 {
   id:"equipamentos", rotulo:"Equipamentos (locação)", dono:"uso interno",
-  dica:"Preço de locação, unidade e as medidas de cada equipamento.",
+  dica:"Tudo do equipamento numa linha: o que sai na proposta, mensal, diária e medidas.",
   partes:[{
     aba:"Equipamentos", arquivo:"equipamentos-corpus", rotuloChave:"EQUIPAMENTO",
     colunas:[
-      {t:"EQUIPAMENTO", k:"nome", exigida:true, apelidos:["NOME"]},
-      {t:"VALOR (R$)", k:"v", dinheiro:true, apelidos:["VALOR"]},
-      {t:"UNID.", k:"u", unid:true, apelidos:["UNID","UNIDADE"]},
-      {t:"MENSAL (R$)", k:"mensal", dinheiro:true, apelidos:["MENSAL"]},
-      {t:"OBSERVAÇÃO (PROPOSTA)", k:"o", apelidos:["OBSERVAÇÃO","OBS"]},
-      {t:"MEDIDAS", k:"med"},
-      {t:"OBSERVAÇÃO INTERNA", k:"oi", apelidos:["OBS INTERNA"]}
+      {t:"EQUIPAMENTO", k:"nome", exigida:true, apelidos:["NOME"], larg:30},
+      {t:"DESCRIÇÃO NA PROPOSTA", k:"d", apelidos:["DESCRIÇÃO"], larg:36},
+      {t:"OBSERVAÇÃO NA PROPOSTA", k:"o", apelidos:["OBSERVAÇÃO (PROPOSTA)","OBSERVAÇÃO","OBS"], tipo:"longo", larg:42},
+      {t:"MENSAL (R$)", k:"mensal", dinheiro:true, apelidos:["MENSAL"], larg:13},
+      {t:"DIÁRIA (R$)", k:"diaria", dinheiro:true, apelidos:["DIARIA"], larg:13},
+      {t:"MEDIDAS", k:"med", tipo:"centro", larg:20},
+      {t:"OBSERVAÇÃO INTERNA", k:"oi", apelidos:["OBS INTERNA"], tipo:"longo", larg:30},
+      {t:"OCULTO", k:"oculto", tipo:"centro", simNao:true, larg:9},
+      // Arquivo antigo: VALOR com UNID. "Mensal" ou "UN" vira MENSAL (normalizarCampos)
+      {t:"VALOR (R$)", k:"v", dinheiro:true, apelidos:["VALOR"], soImporta:true},
+      {t:"UNID.", k:"u", unid:true, apelidos:["UNID","UNIDADE"], soImporta:true}
     ],
+    normalizarCampos(c){
+      if(c.v!==undefined){
+        if(/^di[aá]ria$/i.test(txt(c.u))){ if(c.diaria===undefined) c.diaria=c.v; }
+        else if(mensalish(c.u)&&c.mensal===undefined) c.mensal=c.v;
+      }
+      delete c.v; delete c.u;
+    },
     chaveDe:r=>normCol(r.nome),
     ler(){
-      const nomes=[...new Set(listaLocacoes().map(x=>x.n)
-                    .concat(Object.keys(precos.loc||{})))];
-      return nomes.map(nome=>{
-        const p=(precos.loc||{})[nome]||{};
-        return {nome, v:p.v||"", u:p.u||"", mensal:p.mensal||"", o:p.o||"",
-                med:p.med||"", oi:p.oi||""};
+      // Equipamento que virou veículo (a varredeira) sai daqui: mora na Frota
+      const veics=new Set(itensDoCatalogo("veiculos").map(x=>normCol(x.n)));
+      const cat=itensDoCatalogo("locacoes");
+      const nomes=[...new Set(cat.map(x=>x.n).concat(Object.keys(precos.loc||{})))];
+      return nomes.filter(n=>!(ocultoNoCatalogo(n)&&veics.has(normCol(n)))).map(nome=>{
+        const p=(precos.loc||{})[nome]||{}, c=cat.find(x=>x.n===nome)||{};
+        return {nome, d:c.d||"", o:obsNaPropostaLoc(nome), mensal:valorLocacao(nome,"mensal"),
+                diaria:valorLocacao(nome,"diaria"), med:p.med||"", oi:p.oi||"", oculto:ocultoNoCatalogo(nome)?"SIM":""};
       });
     },
-    gravar(lista){
+    avisos(plano){
+      const novos=plano.novos.map(n=>txt(n.campos.nome)).filter(n=>n&&!itensDoCatalogo("locacoes").some(x=>normCol(x.n)===normCol(n)));
+      return novos.length?["Equipamentos: novo no catálogo de locação (descrição \"DISPON. <nome>\" se a planilha não trouxer) — "+novos.join(", ")+"."]:[];
+    },
+    gravar(lista,info){
+      const cat=itensDoCatalogo("locacoes");
       const canon={};
-      listaLocacoes().forEach(x=>{ canon[normCol(x.n)]=x.n; });
+      cat.forEach(x=>{ canon[normCol(x.n)]=x.n; });
       Object.keys(precos.loc||{}).forEach(n=>{ canon[normCol(n)]=n; });
-      const novo={};
+      const novoPreco={}, itens=[], obsNova=Object.assign({},obsPadraoCustom);
+      const vistos=new Set(), ocultar=new Set(), mostrar=new Set();
       lista.forEach(l=>{
         const nome=canon[normCol(l.nome)]||txt(l.nome);
-        if(!nome) return;
-        const o={};
-        ["v","u","o","med","oi","mensal"].forEach(k=>{ if(txt(l[k])) o[k]=txt(l[k]); });
-        if(Object.keys(o).length) novo[nome]=o;
+        if(!nome||vistos.has(nome)) return;
+        vistos.add(nome);
+        const velho=cat.find(x=>x.n===nome)||{n:nome};
+        const item=Object.assign({},velho);
+        if(txt(l.d)) item.d=txt(l.d); else if(!item.d) item.d="DISPON. "+nome;
+        itens.push(item);
+        const pr={};
+        ["mensal","diaria","med","oi"].forEach(k=>{ if(txt(l[k])) pr[k]=txt(l[k]); });
+        // A observação na proposta: guardada no preço; a do catálogo fica de base
+        if(txt(l.o)&&txt(l.o)!==txt(velho.o)) pr.o=txt(l.o);
+        if(txt(l.o)) delete obsNova["loc:"+nome];
+        if(Object.keys(pr).length) novoPreco[nome]=pr;
+        (simSN(l.oculto)?ocultar:mostrar).add(nome);
       });
-      gravarBaseAtomico(LS_PRECOS,Object.assign({},precos,{loc:novo}),
-        ()=>{ precos.loc=novo; });
+      // O que não veio na lista e não foi excluído continua como está (ex.: a varredeira, que foi pra Frota)
+      Object.entries(precos.loc||{}).forEach(([n,pr])=>{ if(!vistos.has(n)&&!foiExcluido(info,n,"nome")) novoPreco[n]=pr; });
+      cat.forEach(x=>{ if(!vistos.has(x.n)&&!foiExcluido(info,x.n,"nome")) itens.push(x); });
+      excluidosDoCatalogo(info,"nome","locacoes").forEach(n=>ocultar.add(n));
+      gravarCatalogoDoTipo("locacoes",itens,ocultar,mostrar);
+      gravarBaseAtomico(LS_PRECOS,Object.assign({},precos,{loc:novoPreco}),()=>{ precos.loc=novoPreco; });
+      if(JSON.stringify(obsNova)!==JSON.stringify(obsPadraoCustom))
+        gravarBaseAtomico(LS_OBSP,obsNova,()=>{ obsPadraoCustom=obsNova; });
     }
   }]
 },
@@ -8354,86 +8516,192 @@ const BASES_PLANILHA=[
   partes:[{
     aba:"Mão de obra", arquivo:"mao-de-obra-corpus", rotuloChave:"FUNÇÃO",
     colunas:[
-      {t:"FUNÇÃO", k:"nome", exigida:true, apelidos:["FUNCAO","CARGO"]},
-      {t:"VARIAÇÃO", k:"r", apelidos:["VARIACAO"]},
-      {t:"DIÁRIA (R$)", k:"v", dinheiro:true, apelidos:["DIARIA","VALOR"]},
-      {t:"MENSAL (R$)", k:"mensal", dinheiro:true, apelidos:["MENSAL"]}
+      {t:"FUNÇÃO", k:"nome", exigida:true, apelidos:["FUNCAO","CARGO"], larg:34},
+      {t:"VARIAÇÃO", k:"r", apelidos:["VARIACAO"], larg:22},
+      {t:"DIÁRIA (R$)", k:"v", dinheiro:true, apelidos:["DIARIA","VALOR"], larg:13},
+      {t:"MENSAL (R$)", k:"mensal", dinheiro:true, apelidos:["MENSAL"], larg:14},
+      {t:"OCULTO", k:"oculto", tipo:"centro", simNao:true, larg:9}
     ],
     chaveDe:r=>normCol(r.nome)?normCol(r.nome)+"|"+normCol(r.r):"",
     ler(){
-      const nomes=[...new Set(listaCargos().concat(Object.keys(precos.cargo||{})))];
+      const nomes=[...new Set(itensDoCatalogo("cargos").map(x=>x.n).concat(Object.keys(precos.cargo||{})))];
       const fora=[];
       nomes.forEach(nome=>{
         const linhas=linhasCargo(nome);
+        const oc=ocultoNoCatalogo(nome)?"SIM":"";
         (linhas.length?linhas:[{}]).forEach(it=>
-          fora.push({nome, r:it.r||"", v:it.v||"", mensal:it.mensal||""}));
+          fora.push({nome, r:it.r||"", v:it.v||"", mensal:it.mensal||"", oculto:oc}));
       });
       return fora;
     },
-    gravar(lista){
+    avisos(plano){
+      const novos=[...new Set(plano.novos.map(n=>txt(n.campos.nome)))]
+        .filter(n=>n&&!itensDoCatalogo("cargos").some(x=>normCol(x.n)===normCol(n)));
+      return novos.length?["Mão de obra: função nova no catálogo — "+novos.join(", ")+"."]:[];
+    },
+    gravar(lista,info){
+      const cat=itensDoCatalogo("cargos");
       const canon={};
-      listaCargos().forEach(n=>{ canon[normCol(n)]=n; });
+      cat.forEach(x=>{ canon[normCol(x.n)]=x.n; });
       Object.keys(precos.cargo||{}).forEach(n=>{ canon[normCol(n)]=n; });
-      const novo={};
+      const novo={}, itens=cat.slice(), ocultar=new Set(), mostrar=new Set();
       lista.forEach(l=>{
         const nome=canon[normCol(l.nome)]||txt(l.nome);
         if(!nome) return;
+        canon[normCol(nome)]=nome;
+        if(!itens.some(x=>x.n===nome)) itens.push({n:nome});
+        (simSN(l.oculto)?ocultar:mostrar).add(nome);
         const it={};
         ["r","v","mensal"].forEach(k=>{ if(txt(l[k])) it[k]=txt(l[k]); });
         if(!it.v&&!it.mensal) return;
         (novo[nome]||(novo[nome]={itens:[]})).itens.push(it);
       });
-      gravarBaseAtomico(LS_PRECOS,Object.assign({},precos,{cargo:novo}),
-        ()=>{ precos.cargo=novo; });
+      // Função com todas as linhas excluídas: a fixa do código fica oculta; a criada sai do catálogo
+      const restantes=new Set(lista.map(l=>canon[normCol(l.nome)]||txt(l.nome)));
+      const saem=[...new Set(((info&&info.excluidos)||[]).map(x=>canon[normCol(x.atual.nome)]||txt(x.atual.nome)))]
+        .filter(n=>!restantes.has(n));
+      saem.forEach(n=>{ if(ehDeFabrica("cargos",n)) ocultar.add(n); });
+      gravarCatalogoDoTipo("cargos",itens.filter(x=>!saem.includes(x.n)||ehDeFabrica("cargos",x.n)),ocultar,mostrar);
+      gravarBaseAtomico(LS_PRECOS,Object.assign({},precos,{cargo:novo}),()=>{ precos.cargo=novo; });
     }
   }]
 },
 {
   id:"frota", rotulo:"Frota (ficha técnica)", dono:"uso interno",
   dica:"Capacidade e diária andam em par — um veículo com dois modelos ocupa "
-      +"duas linhas. Valor por km e observação são do veículo inteiro.",
+      +"duas linhas. Valor por km, observações e OCULTO são do veículo inteiro.",
   partes:[{
     aba:"Frota", arquivo:"frota-corpus", rotuloChave:"VEÍCULO",
     colunas:[
-      {t:"VEÍCULO", k:"veic", exigida:true, apelidos:["VEICULO"]},
-      {t:"CAPACIDADE", k:"c", apelidos:["CAP"]},
-      {t:"DIÁRIA (R$)", k:"d", dinheiro:true, apelidos:["DIARIA"]},
-      {t:"VALOR POR KM (R$)", k:"km", dinheiro:true, apelidos:["KM","VALOR KM"]},
-      {t:"OBSERVAÇÃO", k:"obs", apelidos:["OBS"]}
+      {t:"VEÍCULO", k:"veic", exigida:true, apelidos:["VEICULO"], larg:24},
+      {t:"CAPACIDADE", k:"c", apelidos:["CAP"], larg:22},
+      {t:"DIÁRIA (R$)", k:"d", dinheiro:true, apelidos:["DIARIA"], larg:12},
+      {t:"VALOR POR KM (R$)", k:"km", dinheiro:true, apelidos:["KM","VALOR KM"], larg:12},
+      {t:"OBS. POR COLETA (PROPOSTA)", k:"oc", apelidos:["OBS. POR COLETA","OBS POR COLETA"], tipo:"longo", larg:40},
+      {t:"OBS. POR HORA (PROPOSTA)", k:"oe", apelidos:["OBS. POR HORA","OBS POR HORA"], tipo:"longo", larg:36},
+      {t:"OBS. POR DIÁRIA (PROPOSTA)", k:"od", apelidos:["OBS. POR DIÁRIA","OBS POR DIARIA"], tipo:"longo", larg:32},
+      {t:"OBSERVAÇÃO INTERNA", k:"oi", apelidos:["OBSERVAÇÃO","OBS"], tipo:"longo", larg:30},
+      {t:"OCULTO", k:"oculto", tipo:"centro", simNao:true, larg:9}
     ],
     chaveDe:r=>normCol(r.veic)?normCol(r.veic)+"|"+normCol(r.c):"",
     ler(){
-      const nomes=[...new Set(listaVeiculos().map(v=>v.n)
-                    .concat(Object.keys(fichas).filter(k=>k.startsWith("veic:"))
-                                               .map(k=>k.slice(5))))];
+      const cat=itensDoCatalogo("veiculos");
+      const nomes=[...new Set(cat.map(v=>v.n).concat(Object.keys(fichas).filter(k=>k.startsWith("veic:")).map(k=>k.slice(5))))];
       const fora=[];
       nomes.forEach(veic=>{
-        const f=fichas["veic:"+veic]||{};
+        const f=fichas["veic:"+veic]||{}, v=cat.find(x=>x.n===veic)||{};
         const caps=(Array.isArray(f.caps)&&f.caps.length)?f.caps:[{}];
-        caps.forEach(cp=>fora.push({veic, c:cp.c||"", d:cp.d||"",
-                                    km:f.km||"", obs:f.obs||""}));
+        caps.forEach(cp=>fora.push({veic, c:cp.c||"", d:cp.d||"", km:f.km||"",
+          oc:v.c||"", oe:v.e||"", od:v.di||"", oi:f.obs||"", oculto:ocultoNoCatalogo(veic)?"SIM":""}));
       });
       return fora;
     },
-    gravar(lista){
+    avisos(plano){
+      const novos=[...new Set(plano.novos.map(n=>txt(n.campos.veic)))]
+        .filter(n=>n&&!itensDoCatalogo("veiculos").some(x=>normCol(x.n)===normCol(n)));
+      return novos.length?["Frota: veículo novo no catálogo — "+novos.join(", ")+"."]:[];
+    },
+    gravar(lista,info){
+      const cat=itensDoCatalogo("veiculos");
       const canon={};
-      listaVeiculos().forEach(v=>{ canon[normCol(v.n)]=v.n; });
+      cat.forEach(v=>{ canon[normCol(v.n)]=v.n; });
       Object.keys(fichas).forEach(k=>{ if(k.startsWith("veic:")) canon[normCol(k.slice(5))]=k.slice(5); });
       // Fichas de equipamento ("loc:...") moram na mesma chave e não são assunto
       // desta planilha: passam intactas.
       const novo={};
       Object.entries(fichas).forEach(([k,f])=>{ if(!k.startsWith("veic:")) novo[k]=f; });
-      const porVeic={};
+      const porVeic={}, ordem=[];
       lista.forEach(l=>{
         const veic=canon[normCol(l.veic)]||txt(l.veic);
         if(!veic) return;
-        const f=porVeic[veic]||(porVeic[veic]={km:"",caps:[],obs:""});
-        if(txt(l.km)&&!f.km) f.km=txt(l.km);
-        if(txt(l.obs)&&!f.obs) f.obs=txt(l.obs);
-        if(txt(l.c)||txt(l.d)) f.caps.push({c:txt(l.c),d:txt(l.d)});
+        canon[normCol(veic)]=veic;
+        if(!porVeic[veic]){ porVeic[veic]={caps:[],km:[],oc:[],oe:[],od:[],oi:[],oculto:[]}; ordem.push(veic); }
+        const g=porVeic[veic];
+        ["km","oc","oe","od","oi"].forEach(k=>{ if(txt(l[k])) g[k].push(txt(l[k])); });
+        g.oculto.push(simSN(l.oculto));
+        if(txt(l.c)||txt(l.d)) g.caps.push({c:txt(l.c),d:txt(l.d)});
       });
-      Object.entries(porVeic).forEach(([veic,f])=>{ if(fichaTemDado(f)) novo["veic:"+veic]=f; });
+      const itens=[], ocultar=new Set(), mostrar=new Set();
+      ordem.forEach(veic=>{
+        const g=porVeic[veic], f=fichas["veic:"+veic]||{}, v=cat.find(x=>x.n===veic)||{n:veic};
+        // Campo do veículo inteiro, repetido em cada linha: vale o que foi mudado
+        const esc=(vals,atual)=>vals.find(x=>x!==txt(atual))||vals[0]||"";
+        const ficha={km:esc(g.km,f.km),caps:g.caps,obs:esc(g.oi,f.obs)};
+        if(fichaTemDado(ficha)) novo["veic:"+veic]=ficha;
+        const item={n:veic};
+        const c=esc(g.oc,v.c), e=esc(g.oe,v.e), di=esc(g.od,v.di);
+        if(c) item.c=c; if(e) item.e=e; if(di) item.di=di;
+        itens.push(item);
+        (g.oculto.some(Boolean)?ocultar:mostrar).add(veic);
+      });
+      cat.forEach(x=>{ if(!porVeic[x.n]&&!foiExcluido(info,x.n,"veic")) itens.push(x); });
+      // Veículo com todas as linhas excluídas: o fixo fica oculto; o criado sai
+      const saem=[...new Set(((info&&info.excluidos)||[]).map(x=>canon[normCol(x.atual.veic)]||txt(x.atual.veic)))]
+        .filter(n=>!porVeic[n]);
+      saem.forEach(n=>{ if(ehDeFabrica("veiculos",n)) ocultar.add(n); delete novo["veic:"+n]; });
+      gravarCatalogoDoTipo("veiculos",itens.filter(x=>!saem.includes(x.n)||ehDeFabrica("veiculos",x.n)),ocultar,mostrar);
       gravarBaseAtomico(LS_FICHAS,novo,()=>{ fichas=novo; });
+    }
+  }]
+},
+/* Resíduos Classe I e II: o nome que sai na proposta e a observação /
+   tratamento (já com o que foi trocado em Observações padrão). */
+{
+  id:"residuos", rotulo:"Resíduos (catálogo da proposta)", dono:"uso interno",
+  dica:"Nome e observação de cada resíduo de destinação. OCULTO tira da lista sem apagar.",
+  partes:[{
+    aba:"Resíduos", rotuloChave:"NOME NA PROPOSTA",
+    colunas:[
+      {t:"CLASSE", k:"cl", tipo:"centro", lista:["CLASSE I","CLASSE II"], larg:11},
+      {t:"NOME NA PROPOSTA", k:"n", exigida:true, apelidos:["NOME","RESÍDUO"], larg:52},
+      {t:"OBSERVAÇÃO / TRATAMENTO", k:"o", apelidos:["OBSERVAÇÃO","TRATAMENTO","OBS"], tipo:"longo", larg:60},
+      {t:"OCULTO", k:"oculto", tipo:"centro", simNao:true, larg:9}
+    ],
+    chaveDe:r=>normCol(r.n),
+    ler(){
+      const fora=[];
+      [["residuos2","CLASSE II"],["residuos1","CLASSE I"]].forEach(([tipo,cl])=>{
+        itensDoCatalogo(tipo).slice().sort((a,b)=>a.n.localeCompare(b.n,"pt-BR")).forEach(x=>{
+          const op=obsPadraoDe("res:"+x.n);
+          fora.push({cl, n:x.n, o:op!==null?op:(x.o||""), oculto:ocultoNoCatalogo(x.n)?"SIM":""});
+        });
+      });
+      return fora;
+    },
+    avisos(plano){
+      const todos=itensDoCatalogo("residuos1").concat(itensDoCatalogo("residuos2"));
+      const novos=plano.novos.map(n=>txt(n.campos.n)).filter(n=>n&&!todos.some(x=>normCol(x.n)===normCol(n)));
+      return novos.length?["Resíduos: novo no catálogo — "+novos.join(", ")+"."]:[];
+    },
+    gravar(lista,info){
+      const tipos={residuos1:itensDoCatalogo("residuos1"), residuos2:itensDoCatalogo("residuos2")};
+      const deQual=n=>Object.keys(tipos).find(t=>tipos[t].some(x=>normCol(x.n)===normCol(n)));
+      const obsNova=Object.assign({},obsPadraoCustom);
+      const saida={residuos1:[],residuos2:[]}, ocultar=new Set(), mostrar=new Set(), vistos=new Set();
+      lista.forEach(l=>{
+        const qual=deQual(l.n)||(/II/.test(String(l.cl||"").toUpperCase())?"residuos2":(/\bI\b|CLASSE\s*1/.test(String(l.cl||"").toUpperCase())?"residuos1":"residuos2"));
+        const velho=tipos[qual].find(x=>normCol(x.n)===normCol(l.n));
+        const nome=velho?velho.n:txt(l.n);
+        if(!nome||vistos.has(nome)) return;
+        vistos.add(nome);
+        const item=Object.assign({},velho||{n:nome});
+        const o=txt(l.o), base=velho?txt((TIPOS_CAT[qual].base().find(x=>x.n===nome)||velho).o):"";
+        if(velho&&ehDeFabrica(qual,nome)){
+          // Fixo do código: o texto trocado fica em Observações padrão
+          if(o&&o!==base) obsNova["res:"+nome]=o; else if(o===base) delete obsNova["res:"+nome];
+        }else{
+          if(o) item.o=o;
+          delete obsNova["res:"+nome];
+        }
+        saida[qual].push(item);
+        (simSN(l.oculto)?ocultar:mostrar).add(nome);
+      });
+      Object.keys(tipos).forEach(t=>tipos[t].forEach(x=>{ if(!vistos.has(x.n)&&!foiExcluido(info,x.n,"n")) saida[t].push(x); }));
+      excluidosDoCatalogo(info,"n","residuos1").concat(excluidosDoCatalogo(info,"n","residuos2")).forEach(n=>ocultar.add(n));
+      gravarCatalogoDoTipo("residuos2",saida.residuos2,ocultar,mostrar);
+      gravarCatalogoDoTipo("residuos1",saida.residuos1,ocultar,mostrar);
+      if(JSON.stringify(obsNova)!==JSON.stringify(obsPadraoCustom))
+        gravarBaseAtomico(LS_OBSP,obsNova,()=>{ obsPadraoCustom=obsNova; });
     }
   }]
 },
@@ -8443,7 +8711,7 @@ const BASES_PLANILHA=[
       +"observações que saem escritos na proposta. Cada tipo preenche as colunas "
       +"que lhe cabem; as outras ficam vazias.",
   partes:[{
-    aba:"Catálogo", arquivo:"catalogo-corpus", rotuloChave:"TIPO e NOME",
+    aba:"Catálogo", arquivo:"catalogo-corpus", rotuloChave:"TIPO e NOME", soImporta:true,
     colunas:[
       {t:"TIPO", k:"tipo", exigida:true},
       {t:"NOME", k:"n", exigida:true},
@@ -8497,7 +8765,7 @@ const BASES_PLANILHA=[
   dica:"Só os textos que você mudou em relação ao de fábrica. A chave é a mesma "
       +"que o app usa internamente — \"res:Madeira - Classe II\", \"reci:Papel/Papelão\".",
   partes:[{
-    aba:"Observações padrão", arquivo:"observacoes-corpus", rotuloChave:"CHAVE",
+    aba:"Observações padrão", arquivo:"observacoes-corpus", rotuloChave:"CHAVE", soImporta:true,
     colunas:[
       {t:"CHAVE", k:"chave", exigida:true},
       {t:"OBSERVAÇÃO", k:"texto", apelidos:["OBS","TEXTO"]}
@@ -8690,6 +8958,43 @@ const BASES_PLANILHA=[
   }]
 }
 ];
+/* ---- Catálogo dentro de cada aba ----
+   Cada aba (Equipamentos, Mão de obra, Frota, Resíduos) grava também o
+   catálogo do seu tipo: nomes, textos da proposta e OCULTO. Só o que difere
+   da lista de fábrica é guardado — melhora futura no texto de fábrica ainda
+   alcança quem nunca mudou nada. Item fixo do código nunca é apagado:
+   EXCLUIR nele só oculta. */
+function itensDoCatalogo(tipo){
+  const def=TIPOS_CAT[tipo], m=new Map();
+  (def.base()||[]).forEach(x=>m.set(x.n,x));
+  (catalogo[tipo]||[]).forEach(x=>m.set(x.n,x));
+  return [...m.values()];
+}
+function ehDeFabrica(tipo,nome){ return (TIPOS_CAT[tipo].base()||[]).some(x=>x.n===nome); }
+function ocultoNoCatalogo(nome){ return (catalogo.ocultos||[]).includes(nome); }
+function simSN(v){ return /^(sim|s|x|1)$/.test(normCol(v)); }
+function foiExcluido(info,nome,k){ return ((info&&info.excluidos)||[]).some(x=>normCol(x.atual[k])===normCol(nome)); }
+function excluidosDoCatalogo(info,k,tipo){
+  return ((info&&info.excluidos)||[]).map(x=>x.atual[k]).filter(n=>n&&ehDeFabrica(tipo,n));
+}
+function gravarCatalogoDoTipo(tipo,itens,ocultar,mostrar){
+  const def=TIPOS_CAT[tipo];
+  const proprios=itens.filter(item=>{
+    const orig=(def.base()||[]).find(x=>x.n===item.n);
+    return !(orig&&def.campos.every(cp=>txt(item[cp.k])===txt(orig[cp.k])));
+  }).map(item=>{ const o={n:item.n}; def.campos.forEach(cp=>{ if(cp.k!=="n"&&txt(item[cp.k])) o[cp.k]=txt(item[cp.k]); }); return o; });
+  const oc=new Set((catalogo.ocultos||[]).filter(n=>!mostrar.has(n)));
+  ocultar.forEach(n=>oc.add(n));
+  const ocultos=[...oc];
+  gravarBaseAtomico(LS_CATALOGO,Object.assign({},catalogo,{[tipo]:proprios,ocultos}),
+    ()=>{ catalogo[tipo]=proprios; catalogo.ocultos=ocultos; });
+}
+function obsNaPropostaLoc(nome){
+  const op=obsPadraoDe("loc:"+nome);
+  if(op!==null) return op;
+  const p=(precos.loc||{})[nome]||{}, c=itensDoCatalogo("locacoes").find(x=>x.n===nome)||{};
+  return p.o||c.o||"";
+}
 const PARAMETROS=[
   {id:"bdi", t:"BDI (%)", ler:()=>Number(dest.bdi)||0,
    o:"Margem sobre o custo do destinador: preço = custo × (1 + BDI/100). O Comparativo usa este valor."},
@@ -9168,7 +9473,7 @@ function alturaDasLinhas(linhas,larg,colunas){
   return max===1?18:max*17;
 }
 function abaDaParte(parte){
-  const cols=parte.colunas.concat([{t:COL_EXCLUIR,k:"__excluir",tipo:"centro",larg:10}]);
+  const cols=parte.colunas.filter(c=>!c.soImporta).concat([{t:COL_EXCLUIR,k:"__excluir",tipo:"centro",larg:10}]);
   const larg=cols.map(c=>c.larg||Math.max(12,Math.ceil(c.t.length*1.1)+3));
   const cab=cols.map(c=>({v:c.t,s:(c.info||c.cinza)?ESTILO.cabCinza:ESTILO.cabVerde}));
   const dados=(parte.ler()||[]).slice();
@@ -9231,12 +9536,27 @@ const TEXTO_LEIAME={
     ["MATRIZ DE CUSTOS",ESTILO.titulo],
     ["",0],
     ["O QUE TEM AQUI",1],
-    ["• Comparativo: cada resíduo com o custo de cada destinador lado a lado, o menor custo, onde ele está e o preço com BDI.",0],
-    ["• Destinadores, Recicláveis, Equipamentos, Mão de obra, Frota, Catálogo e Observações padrão: as bases do app.",0],
-    ["• Cadastro de destinadores: CNPJ, endereço e código IEMA de cada destinador.",0],
-    ["• Códigos IBAMA: código, classe, nº ONU, classe de risco e tecnologia de cada resíduo",0],
+    ["• Comparativo: a tabela de trabalho dos custos — uma linha por resíduo, uma coluna por destinador (cabeçalho verde).",0],
+    ["  MENOR CUSTO, MAIS BARATO EM, PREÇO COM BDI e NOMES NA TABELA ficam agrupadas no fim: abra no botão + do Excel.",0],
+    ["• Destinadores: o cadastro (CNPJ, endereço, código IEMA). EXCLUIR = SIM apaga o destinador e todos os preços dele.",0],
+    ["• Resíduos: o nome que sai na proposta e a observação / tratamento de cada resíduo.",0],
+    ["• Recicláveis: uma linha por material × variação × comprador × unidade. O MATERIAL é o nome que sai na proposta.",0],
+    ["• Equipamentos, Mão de obra e Frota: preços e os textos da proposta de cada item, numa linha só.",0],
+    ["• Códigos IBAMA (consulta): código, classe, nº ONU, classe de risco e tecnologia de cada resíduo",0],
     ["  (IN IBAMA 13/2012 e RDC ANVISA 222/18 — confira o enquadramento antes de emitir o MTR).",0],
     ["• Parâmetros: BDI e repasse. As fórmulas do Comparativo usam o BDI daqui.",0],
+    ["• Lista de preços (app), escondida: os mesmos custos, um por linha. Se ela e o Comparativo divergirem, vale o Comparativo.",0],
+    ["",0],
+    ["O COMPARATIVO TAMBÉM VOLTA PRO APP",1],
+    ["• Mudar o valor de uma célula = reajuste daquele destinador pra aquele resíduo.",0],
+    ["• Preencher uma célula vazia = o destinador passa a ter aquele resíduo, com o nome, a classe e a unidade da linha.",0],
+    ["• Criar uma coluna com o nome de um destinador = destinador novo, com os valores preenchidos nela.",0],
+    ["• Escrever EXCLUIR numa célula = apaga só aquele preço. Célula vazia = não mexe.",0],
+    ["• Uma célula é sempre um preço: se um destinador tem dois nomes no mesmo grupo, cada nome tem a sua linha.",0],
+    ["",0],
+    ["OCULTO E EXCLUIR NOS ITENS DA PROPOSTA",1],
+    ["• OCULTO = SIM tira o item das listas da proposta sem apagar (escreva NÃO pra voltar).",0],
+    ["• EXCLUIR = SIM num item fixo do app só oculta; num item criado por você, apaga.",0],
     ["",0],
     ["Não tem dado de cliente neste arquivo: pode ir pra quem cuida dos custos.",0]
   ],
