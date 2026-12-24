@@ -491,6 +491,12 @@
   .ficha-equip{border-top:1px dashed var(--campo-borda);margin-top:9px;}
   .ficha-equip input,.ficha-equip textarea{padding:8px 10px;font-size:.86rem;}
   .mat-cliente{font-size:.76rem;margin-top:6px;}
+  .mat-preco [data-c="oi"]{margin-top:6px;width:100%;}
+  .mat-data{font-size:.7rem;margin-top:2px;}
+  /* Variações do reciclável na proposta: agrupadas, com busca e várias de uma vez */
+  .var-grupo{font-size:.7rem;font-weight:700;color:var(--suave);text-transform:uppercase;
+    letter-spacing:.03em;margin:8px 0 3px;}
+  .var-busca{width:100%;margin:4px 0 2px;padding:8px 10px;font-size:.86rem;}
   .mat-cliente b{color:var(--verde);}
   .mat-conta{color:var(--suave);font-size:.72rem;}
   .mat-tira{background:none;border:none;color:var(--alerta);font-size:.72rem;
@@ -1820,8 +1826,15 @@ const RES_I=[
  {n:"Água e Óleo - Classe I",o:"Tratamento: ETE Classe I."},
  {n:"Lâmpada Inteira - Classe I",o:"Tratamento: Aterro Classe I."},
  {n:"Lâmpada Quebrada - Classe I",o:"Tratamento: Aterro Classe I."}];
-const RECI=["Papel/Papelão","Plástico Stretch","Sucata Ferrosa","Sucata Metálica","Pallets","Bombonas Plásticas","Tambor Metálico"]
- .map(n=>({n:n,o:"Receita. Sujeito a avaliação de qualidade. Tratamento: Usina de reaproveitamento."}));
+/* Recicláveis: o nome é o que sai na coluna Resíduo da proposta, então é o
+   genérico com a classe. O que o comprador paga por variação (papel branco,
+   cobre, PEAD) fica na lista de preços de cada material. Os nomes de antes
+   continuam no catálogo, ocultos (migrarCatalogoV2): proposta antiga abre igual. */
+const OBS_RECEITA="Receita. Sujeito a avaliação de qualidade. Tratamento: Usina de reaproveitamento.";
+const RECI_ANTIGOS=["Papel/Papelão","Plástico Stretch","Sucata Ferrosa","Sucata Metálica","Pallets","Bombonas Plásticas","Tambor Metálico"];
+const RECI=["Papel e Papelão - Classe II","Plástico - Classe II","Sucata Ferrosa - Classe II","Sucata Metálica - Classe II",
+  "Sucata Eletrônica - Classe II","Madeira e Pallets - Classe II","Embalagens - Classe II","Óleo Usado - Classe I","Vidro - Classe II"]
+ .concat(RECI_ANTIGOS).map(n=>({n:n,o:OBS_RECEITA}));
 const CARGOS=["Auxiliar de Serviços Gerais","Ajudante","Coletor","Jardineiro","Jardineiro Operador"];
 const LOCACOES=[
  {n:"CONTENTOR 1000L",d:"DISPON. CONTENTOR 1000L"},
@@ -3293,6 +3306,9 @@ function montarLinhas(){
     const op=obsPadraoDe(l.chave);
     return op!==null?Object.assign({},l,{obsBase:op}):l;
   }).map(l=>{
+    // Linha de variação do reciclável: a variação vem na primeira linha da observação
+    return l.varRotulo?Object.assign({},l,{obsBase:[l.varRotulo,l.obsBase].filter(Boolean).join("\n")}):l;
+  }).map(l=>{
     // Nome próprio dado no link manual. Troca só o que o CLIENTE lê (`residuo`)
     // e o que aparece no card; `nome` continua sendo a chave do catálogo, senão
     // as buscas de preço e as sugestões parariam de achar a própria linha.
@@ -3342,11 +3358,25 @@ function montarLinhasBase(){
   }
   if(c==="RECICLÁVEIS MISTOS"){
     if(!sel.uni||!sel.residuos||!sel.residuos.length) return [];
-    return sel.residuos.map(nome=>{
-      const r=listaReciclaveis().find(x=>x.n===nome)||{n:nome,o:""};
-      return {chave:"reci:"+nome, nome, descricao:nomeCategoria(c),
+    /* Cada variação escolhida vira uma linha: o nome genérico na coluna
+       Resíduo e a variação na observação. Sem escolha, uma linha do material,
+       como sempre. A escolha fica em sel.reciVar e viaja com o item. */
+    const fora=[];
+    sel.residuos.forEach(nome=>{
+      const r=listaReciclaveis().find(x=>x.n===nome)||RECI.concat(catalogo.reciclaveis||[]).find(x=>x.n===nome)||{n:nome,o:""};
+      const base={chave:"reci:"+nome, nome, descricao:nomeCategoria(c),
         residuo:quebrarClasseResiduo(r.n), unidade:sel.uni.replace("POR ",""), obsBase:r.o||""};
+      const lista=precosReci(nome);
+      const ids=(((sel.reciVar||{})[nome])||[]).filter(id=>lista.some(x=>x.id===id));
+      if(!ids.length){ fora.push(Object.assign(base,{primeiraDoMaterial:true})); return; }
+      ids.forEach((id,i)=>{
+        const x=lista.find(y=>y.id===id);
+        fora.push(Object.assign({},base,{id:"reci:"+nome+"#"+id, varItem:x, varRotulo:x.rotulo||"",
+          primeiraDoMaterial:i===0, unidade:x.unidade||base.unidade,
+          rotulo:nome+" — "+(x.rotulo||"sem variação")+(x.parceiro?" · "+x.parceiro:"")}));
+      });
     });
+    return fora;
   }
   if(c==="MÃO DE OBRA"){
     if(!sel.cargos||!sel.cargos.length) return [];
@@ -3442,34 +3472,81 @@ function custoNaUnidade(p,unidadeLinha){
 /* Reciclável com mais de uma variação de preço: mostra as opções pra escolher.
    Mesmo componente das sugestões de custo do destinador, e pela mesma razão —
    quando existe mais de um número possível, o app oferece em vez de adivinhar. */
+let buscaVarReci={};
 function montarOpcoesReci(alvo,linha,campoValor,campoUnidade){
+  if(tipoLinha(linha.chave)!=="reci") return false;
   const lista=precosReci(linha.nome);
-  if(lista.length<2) return false;
+  // A escolha mora na primeira linha do material; as outras só dizem de onde vieram
+  if(linha.varItem&&!linha.primeiraDoMaterial){
+    alvo.innerHTML="";
+    const t=document.createElement("div");
+    t.className="sub";
+    const x=linha.varItem;
+    t.textContent="Variação "+(x.rotulo||"sem nome")+(x.parceiro?" · comprador "+x.parceiro:"")+
+      " — venda "+fmtDinheiro(x.venda)+(x.unidade?"/"+x.unidade:"")+". Troque na primeira linha de "+linha.nome+".";
+    alvo.appendChild(t);
+    return true;
+  }
+  if(!lista.length||(lista.length===1&&!lista[0].rotulo&&!linha.varItem)) return false;
   alvo.innerHTML="";
+  const escolhidos=new Set(((sel.reciVar||{})[linha.nome])||[]);
   const t=document.createElement("div");
   t.className="titulo";
-  t.textContent="Preço ao cliente (venda × repasse) — escolha a variação:";
+  t.textContent="Variações de "+linha.nome+" — preço ao cliente (venda × repasse). Toque pra incluir; cada uma vira uma linha:";
   alvo.appendChild(t);
+  let busca=null;
+  if(lista.length>6){
+    busca=document.createElement("input");
+    busca.type="search"; busca.className="var-busca";
+    busca.placeholder="buscar variação ou comprador";
+    busca.value=buscaVarReci[linha.nome]||"";
+    alvo.appendChild(busca);
+  }
   const box=document.createElement("div");
   box.className="opcoes";
-  lista.forEach(x=>{
-    const b=document.createElement("button");
-    b.type="button";
-    b.innerHTML='<b></b><span class="c"></span>';
-    b.querySelector("b").textContent=(x.rotulo||linha.nome)+" — R$ "+fmtDinheiro(x.cliente)+(x.unidade?"/"+x.unidade:"");
-    b.querySelector(".c").textContent="venda "+fmtDinheiro(x.venda)+(x.unidade?"/"+x.unidade:"")+
-      " · repasse "+(x.repasse||repassePadrao())+"%";
-    b.onclick=()=>{
-      campoValor.value=fmtDinheiro(x.cliente);
-      campoValor.dispatchEvent(new Event("input"));
-      if(x.unidade&&campoUnidade){
-        campoUnidade.value=x.unidade;
-        campoUnidade.dispatchEvent(new Event("input"));
-      }
-    };
-    box.appendChild(b);
-  });
   alvo.appendChild(box);
+  // Agrupadas por variação; o grupo de maior preço primeiro, e dentro dele o maior
+  const grupos=new Map();
+  lista.forEach(x=>{ const g=x.rotulo||"(sem variação)"; if(!grupos.has(g)) grupos.set(g,[]); grupos.get(g).push(x); });
+  const ordem=[...grupos.entries()].map(([g,xs])=>[g,xs.sort((a,b)=>b.cliente-a.cliente)])
+    .sort((a,b)=>b[1][0].cliente-a[1][0].cliente||a[0].localeCompare(b[0],"pt-BR"));
+  const itensDom=[];
+  ordem.forEach(([g,xs])=>{
+    const cab=document.createElement("div");
+    cab.className="var-grupo"; cab.textContent=g;
+    box.appendChild(cab);
+    const doGrupo=[];
+    xs.forEach(x=>{
+      const b=document.createElement("button");
+      b.type="button";
+      if(escolhidos.has(x.id)) b.className="fixado";
+      b.innerHTML='<b></b><span class="c"></span>';
+      b.querySelector("b").textContent=(x.parceiro||"sem comprador")+" — R$ "+fmtDinheiro(x.cliente)+(x.unidade?"/"+x.unidade:"");
+      b.querySelector(".c").textContent="venda "+fmtDinheiro(x.venda)+(x.unidade?"/"+x.unidade:"")+
+        " · repasse "+(x.repasse||repassePadrao())+"%"+(escolhidos.has(x.id)?"  ·  nesta proposta (toque pra tirar)":"");
+      b.onclick=()=>{
+        sel.reciVar=sel.reciVar||{};
+        const atual=(sel.reciVar[linha.nome]||[]).slice();
+        const i=atual.indexOf(x.id);
+        if(i>=0) atual.splice(i,1); else atual.push(x.id);
+        if(atual.length) sel.reciVar[linha.nome]=atual; else delete sel.reciVar[linha.nome];
+        renderLinhasValores();
+      };
+      box.appendChild(b);
+      doGrupo.push({b,texto:semAc(g+" "+(x.parceiro||""))});
+    });
+    itensDom.push({cab,doGrupo});
+  });
+  const filtrar=()=>{
+    const q=busca?semAc(busca.value.trim()):"";
+    if(busca) buscaVarReci[linha.nome]=busca.value;
+    itensDom.forEach(({cab,doGrupo})=>{
+      let algum=false;
+      doGrupo.forEach(({b,texto})=>{ const ok=!q||texto.includes(q); b.classList.toggle("oculto",!ok); algum=algum||ok; });
+      cab.classList.toggle("oculto",!algum);
+    });
+  };
+  if(busca){ busca.oninput=filtrar; filtrar(); }
   return true;
 }
 /* Mesmo gesto dos recicláveis, aplicado à mão de obra: com uma variação só o
@@ -3725,7 +3802,8 @@ function renderLinhasValores(){
        (lkPreco), que vence tudo e se lembra da escolha. */
     if(tipoLinha(l.chave)==="reci"){
       const lista=precosReci(l.nome);
-      salvo=(lista.length===1)
+      salvo=l.varItem?{v:fmtDinheiro(l.varItem.cliente), u:l.varItem.unidade||""}
+        :(lista.length===1)
         ? {v:fmtDinheiro(lista[0].cliente), u:lista[0].unidade||""}
         : {};
     }
@@ -4989,6 +5067,7 @@ function iniciarApp(){
   carregarCards();
   carregarClientesRapidos();
   carregarFichas();
+  migrarCatalogoV2();
   fluxo();montarObjeto();montarChipsColeta();render();
   renderFotos();
   iniciarCaixaFotos();
@@ -6057,6 +6136,51 @@ function gravarPrecos(){
   try{localStorage.setItem(LS_PRECOS,JSON.stringify(precos));}catch(e){}
   marcarSuja(LS_PRECOS);
 }
+/* ---- Catálogo v2: uma vez por aparelho (e de novo se um backup antigo voltar) ----
+   Recicláveis: os nomes de antes ficam ocultos (não apagados) e "Sucata
+   Eletônica" vira "Sucata Eletrônica". A observação interna do material passa
+   pra primeira linha de preço dele, que é onde a planilha a mostra agora. */
+function renomearReciclavel(de,para){
+  let mudou=false;
+  (catalogo.reciclaveis||[]).forEach(x=>{ if(x.n===de){ x.n=para; mudou=true; } });
+  catalogo.ocultos=(catalogo.ocultos||[]).map(n=>n===de?(mudou=true,para):n);
+  if(precos.reci&&precos.reci[de]){
+    const g=precos.reci[de];
+    if(precos.reci[para]){ precos.reci[para].itens=(precos.reci[para].itens||[]).concat(g.itens||[]); }
+    else precos.reci[para]=g;
+    delete precos.reci[de]; mudou=true;
+  }
+  [[obsPadraoCustom,"reci:"],[vincCustom,"reci:"]].forEach(([obj,pre])=>{
+    if(obj&&obj[pre+de]!==undefined){ if(obj[pre+para]===undefined) obj[pre+para]=obj[pre+de]; delete obj[pre+de]; mudou=true; }
+  });
+  return mudou;
+}
+function migrarCatalogoV2(){
+  let cat=false, pre=false, obs=false;
+  if(renomearReciclavel("Sucata Eletônica","Sucata Eletrônica")){ cat=pre=obs=true; gravarVincCustom(); }
+  if(!catalogo.v2Reci){
+    // Os nomes de antes (os fixos e os que tinham sido criados) saem da lista da
+    // proposta: no lugar entram os genéricos com classe. Dá pra mostrar de novo no catálogo.
+    const genericos=RECI.filter(x=>!RECI_ANTIGOS.includes(x.n)).map(x=>x.n);
+    const oc=new Set(catalogo.ocultos||[]);
+    RECI_ANTIGOS.forEach(n=>oc.add(n));
+    (catalogo.reciclaveis||[]).forEach(x=>{ if(!genericos.includes(x.n)) oc.add(x.n); });
+    catalogo.ocultos=[...oc]; catalogo.v2Reci=true; cat=true;
+  }
+  Object.values(precos.reci||{}).forEach(g=>{
+    if(g&&g.o&&Array.isArray(g.itens)&&g.itens.length){
+      if(!g.itens[0].oi) g.itens[0].oi=g.o;
+      delete g.o; pre=true;
+    }
+  });
+  const mais=migrarCatalogoV2Itens();
+  if(cat||mais.cat) gravarCatalogo();
+  if(pre||mais.pre) gravarPrecos();
+  if(obs||mais.obs) gravarObsPadrao();
+  if(mais.fichas) gravarFichas();
+}
+// Equipamentos, mão de obra e frota (preenchida mais abaixo, junto dessas abas)
+function migrarCatalogoV2Itens(){ return {}; }
 // A chave da linha ("reci:Papel/Papelão") é a mesma coisa que o app já usa pra
 // guardar valor digitado, observação e unidade durante a montagem da proposta.
 function precoSalvo(chave){
@@ -6091,10 +6215,22 @@ function precosReci(nome){
   const p=(precos.reci||{})[nome];
   if(!p||!Array.isArray(p.itens)) return [];
   return p.itens.filter(x=>x&&x.v).map(x=>({
-    rotulo:x.r||"", parceiro:x.parceiro||"", contato:x.contato||"",
-    unidade:x.u||"", venda:numeroBR(x.v), repasse:x.rep,
+    id:idPrecoReci(x), rotulo:x.r||"", parceiro:x.parceiro||"", contato:x.contato||"",
+    unidade:x.u||"", venda:numeroBR(x.v), repasse:x.rep, em:x.em||"", oi:x.oi||"",
     cliente:precoAoCliente(x.v,x.rep)
   }));
+}
+/* Um preço de reciclável é variação × comprador × unidade — a mesma chave da
+   planilha. É por ela que a proposta guarda quais variações foram escolhidas. */
+function idPrecoReci(x){
+  return [normCol(x.r),normCol(x.parceiro),normCol(unidadePadrao(x.u||""))].join("|");
+}
+// O texto da coluna Observações na proposta: o que foi trocado, ou o do catálogo
+function obsNaPropostaReci(nome){
+  const c=obsPadraoDe("reci:"+nome);
+  if(c!==null) return c;
+  const r=RECI.concat(catalogo.reciclaveis||[]).find(x=>x.n===nome);
+  return (r&&r.o)||"";
 }
 /* ---- Mão de obra: mais de uma linha de preço por função ----
 
@@ -6384,7 +6520,7 @@ async function incluirMaterialReci(){
   if(!nome.trim()) return;
   catalogo.reciclaveis=catalogo.reciclaveis||[];
   if(!listaReciclaveis().some(x=>x.n===nome.trim())){
-    catalogo.reciclaveis.push({n:nome.trim(),o:"Receita. Sujeito a avaliação de qualidade. Tratamento: Usina de reaproveitamento."});
+    catalogo.reciclaveis.push({n:nome.trim(),o:OBS_RECEITA});
     gravarCatalogo();
   }
   reciAberto=nome.trim();
@@ -6394,7 +6530,8 @@ async function incluirMaterialReci(){
 function guardarReci(nome,dados){
   precos.reci=precos.reci||{};
   const itens=(dados.itens||[]).filter(x=>x&&String(x.v||"").trim());
-  const o=String(dados.o||"").trim();
+  // A observação interna agora é de cada preço; a do material só sobra em material sem preço
+  const o=String(dados.o!==undefined?dados.o:(((precos.reci||{})[nome]||{}).o||"")).trim();
   // A lista de unidades do material é configuração, não preço: sobrevive a
   // esvaziar os valores e não some junto com eles.
   const un=((precos.reci[nome]||{}).un)||null;
@@ -6574,7 +6711,7 @@ function renderPrecosReci(){
     const corpo=div.querySelector(".mat-corpo");
     if(!reciLinhas.length) reciLinhas=[{r:"",v:"",u:"",rep:""}];
     const linhas=reciLinhas;
-    const salvar=()=>guardarReci(x.n,{itens:linhas,o:corpo.querySelector('[data-c="o"]').value});
+    const salvar=()=>guardarReci(x.n,{itens:linhas});
 
     // Destaque do "melhor" entre as linhas abertas: mesma regra da matriz de
     // Destinadores (só marca havendo 2+ com valor, e marca TODOS os empatados
@@ -6606,12 +6743,19 @@ function renderPrecosReci(){
            <input type="text" inputmode="numeric" placeholder="${repassePadrao()}%" data-c="rep">
          </div>
          <div class="mat-cliente"></div>
+         <input type="text" placeholder="observação interna (não vai pra proposta)" data-c="oi">
+         <div class="sub mat-data"></div>
          <button class="mat-tira" title="Remover este preço">remover</button>`;
       corpo.appendChild(p);
-      const [ir,ipar,icon,iv,iu,irep]=["r","parceiro","contato","v","u","rep"]
+      const [ir,ipar,icon,iv,iu,irep,ioi]=["r","parceiro","contato","v","u","rep","oi"]
         .map(k=>p.querySelector(`[data-c="${k}"]`));
       ir.value=it.r||""; ipar.value=it.parceiro||""; icon.value=it.contato||"";
-      iv.value=it.v||""; iu.value=it.u||""; irep.value=it.rep||"";
+      iv.value=it.v||""; iu.value=it.u||""; irep.value=it.rep||""; ioi.value=it.oi||"";
+      const pintarData=()=>{
+        const d=p.querySelector(".mat-data");
+        d.textContent=it.em?("atualizado em "+String(it.em).split("-").reverse().join("/")):"";
+      };
+      pintarData();
       const tel=p.querySelector(".mat-tel");
       const pintarTel=()=>{
         const digitos=icon.value.replace(/\D/g,"");
@@ -6632,9 +6776,14 @@ function renderPrecosReci(){
           : '<span class="mat-conta">preencha a venda pra ver o preço ao cliente</span>';
       };
       const guardaCampo=()=>{
+        // Mexeu no preço (valor, unidade, repasse, variação ou comprador): a data passa a ser hoje
+        const preco=[it.r||"",it.parceiro||"",it.v||"",it.u||"",it.rep||""].join("|");
         it.r=ir.value; it.parceiro=ipar.value; it.contato=icon.value; it.v=iv.value; it.u=iu.value; it.rep=irep.value;
+        it.oi=ioi.value;
+        if(preco!==[it.r,it.parceiro,it.v,it.u,it.rep].join("|")){ it.em=hojeLocal(); pintarData(); }
         mostrar(); pintarMelhor(); salvar();
       };
+      ioi.oninput=guardaCampo;
       iv.oninput=()=>{mascaraValor(iv);guardaCampo();};
       irep.oninput=()=>{irep.value=irep.value.replace(/[^\d,.]/g,"");guardaCampo();};
       ir.oninput=guardaCampo;
@@ -6650,7 +6799,7 @@ function renderPrecosReci(){
       p.querySelector(".mat-tira").onclick=()=>{
         linhas.splice(i,1);
         if(!linhas.length) linhas.push({r:"",v:"",u:"",rep:""});
-        guardarReci(x.n,{itens:linhas,o:corpo.querySelector('[data-c="o"]').value});
+        guardarReci(x.n,{itens:linhas});
         renderPrecosReci();
       };
       mostrar();
@@ -6691,16 +6840,6 @@ function renderPrecosReci(){
     };
     corpo.appendChild(ip);
     ajustarAltura(ip);
-
-    const rot=document.createElement("label");
-    rot.textContent="Observação interna (não vai pra proposta)";
-    corpo.appendChild(rot);
-    const io=document.createElement("textarea");
-    io.rows=1; io.dataset.c="o"; io.value=guardado.o||"";
-    io.placeholder="ex.: papelão vai em fardo, peso médio 180 kg";
-    io.oninput=()=>{ajustarAltura(io);salvar();};
-    corpo.appendChild(io);
-    ajustarAltura(io);
   });
 }
 function renderPrecosEquip(){
@@ -8056,55 +8195,115 @@ const BASES_PLANILHA=[
 },
 {
   id:"reciclaveis", rotulo:"Recicláveis (compra e venda)", dono:"vai e volta de quem compra o material",
-  dica:"Uma linha por variação: o material, o que ele vira (inox, cobre), quem "
-      +"compra e por quanto. Material sem preço também sai, pra ser preenchido.",
+  dica:"Uma linha por material × variação × comprador × unidade. O MATERIAL é o nome que sai na proposta.",
+  /* A chave é material + variação + comprador + unidade: dois compradores da
+     mesma variação são dois preços, e não um sobrescrevendo o outro.
+     OBSERVAÇÃO NA PROPOSTA é do material (vale a da primeira linha dele) e vai
+     pro texto que o cliente lê; OBSERVAÇÃO INTERNA é de cada preço e não sai.
+     ATUALIZADO EM é a data em que o preço foi importado ou mexido aqui. */
   partes:[{
-    aba:"Recicláveis", arquivo:"reciclaveis-corpus", rotuloChave:"MATERIAL",
+    aba:"Recicláveis", arquivo:"reciclaveis-corpus", rotuloChave:"MATERIAL", congelarCols:3,
     colunas:[
-      {t:"MATERIAL", k:"mat", exigida:true},
-      {t:"VARIAÇÃO", k:"r", apelidos:["VARIACAO","TIPO"]},
-      {t:"COMPRADOR", k:"parceiro", apelidos:["PARCEIRO"]},
-      {t:"CONTATO", k:"contato"},
-      {t:"VENDA (R$)", k:"v", dinheiro:true, apelidos:["VENDA","VALOR"]},
-      {t:"UNID.", k:"u", unid:true, apelidos:["UNID","UNIDADE"]},
-      {t:"REPASSE (%)", k:"rep", numTexto:true, apelidos:["REPASSE"]},
-      {t:"OBSERVAÇÃO DO MATERIAL", k:"o", apelidos:["OBSERVAÇÃO","OBS"]}
+      {t:"MATERIAL", k:"mat", exigida:true, larg:30},
+      {t:"VARIAÇÃO", k:"r", apelidos:["VARIACAO","TIPO"], larg:28},
+      {t:"COMPRADOR", k:"parceiro", apelidos:["PARCEIRO"], larg:24},
+      {t:"CONTATO", k:"contato", larg:16},
+      // Venda guardada com as casas que vierem (R$ 1,193/kg): a planilha só mostra duas
+      {t:"VENDA (R$)", k:"v", numTexto:true, tipo:"moeda", apelidos:["VENDA","VALOR"], larg:12},
+      {t:"UNID.", k:"u", unid:true, apelidos:["UNID","UNIDADE"], tipo:"centro", larg:8, lista:["KG","L","UN","TON"]},
+      {t:"REPASSE (%)", k:"rep", numTexto:true, apelidos:["REPASSE"], larg:11},
+      {t:"OBSERVAÇÃO NA PROPOSTA", k:"op", tipo:"longo", larg:40},
+      {t:"OBSERVAÇÃO INTERNA", k:"oi", apelidos:["OBS INTERNA","OBSERVAÇÃO DO MATERIAL","OBSERVAÇÃO","OBS"], tipo:"longo", larg:34},
+      {t:"ATUALIZADO EM", k:"em", data:true, cinza:true, larg:13},
+      {t:"VENDAS EM "+new Date().getFullYear(), k:"vendas", info:true, num:true, geral:true, tipo:"numero", larg:10},
+      {t:"FONTE", k:"fonte", info:true, larg:14}
     ],
-    chaveDe:r=>normCol(r.mat)?normCol(r.mat)+"|"+normCol(r.r):"",
+    chaveDe:r=>normCol(r.mat)?[normCol(r.mat),normCol(r.r),normCol(r.parceiro),normCol(unidadePadrao(r.u||""))].join("|"):"",
     ler(){
-      const nomes=[...new Set(listaReciclaveis().map(x=>x.n)
-                    .concat(Object.keys(precos.reci||{})))];
+      const ordem=listaReciclaveis().map(x=>x.n);
+      const extras=Object.keys(precos.reci||{}).filter(n=>!ordem.includes(n)).sort((a,b)=>a.localeCompare(b,"pt-BR"));
       const fora=[];
-      nomes.forEach(mat=>{
-        const g=(precos.reci||{})[mat]||{};
-        const itens=(Array.isArray(g.itens)&&g.itens.length)?g.itens:[{}];
-        itens.forEach(it=>fora.push({mat, r:it.r||"", parceiro:it.parceiro||"",
-          contato:it.contato||"", v:it.v||"", u:it.u||"", rep:it.rep||"", o:g.o||""}));
+      ordem.concat(extras).forEach((mat,g)=>{
+        const grupo=(precos.reci||{})[mat]||{};
+        const itens=(Array.isArray(grupo.itens)&&grupo.itens.length)?grupo.itens.slice():[{}];
+        itens.sort((a,b)=>String(a.r||"").localeCompare(String(b.r||""),"pt-BR")||numeroBR(b.v)-numeroBR(a.v)
+                         ||String(a.parceiro||"").localeCompare(String(b.parceiro||""),"pt-BR"));
+        const op=obsNaPropostaReci(mat);
+        const oculto=(catalogo.ocultos||[]).includes(mat);
+        itens.forEach((it,i)=>fora.push({mat, r:it.r||"", parceiro:it.parceiro||"", contato:it.contato||"",
+          v:it.v||"", u:it.u||"", rep:it.rep||"", op:i===0?op:"",
+          oi:it.oi||((i===0&&!(grupo.itens||[]).length)?(grupo.o||""):""), em:it.em||"",
+          __faixa:g%2, __primeira:i===0, __oculto:oculto}));
       });
       return fora;
+    },
+    // Faixa por material; nome em negrito só na primeira linha; material oculto sai riscado
+    estiloLinha:r=>Object.assign({fundo:r.__faixa?COR.grupo:undefined},r.__oculto?{riscado:true}:{}),
+    estiloCelula:(c,r,n,d,extra)=>(c.k==="mat"&&r.__primeira)?Object.assign({},extra,{negrito:true}):extra,
+    condicionais(nLinhas,cols){
+      const L=k=>letraDaColuna(cols.findIndex(c=>c.k===k));
+      const A=L("mat"),B=L("r"),E=L("v"),F=L("u"),J=L("em"),C=L("parceiro"), N=Math.max(2,nLinhas);
+      const f=(x)=>"$"+x+"$2:$"+x+"$"+N;
+      return [
+        {sqref:E+"2:"+E+N, formula:"AND(COUNTIFS("+f(A)+",$"+A+"2,"+f(B)+",$"+B+"2,"+f(F)+",$"+F+"2)>1,$"+E+"2=SUMPRODUCT(MAX(("+
+          f(A)+"=$"+A+"2)*("+f(B)+"=$"+B+"2)*("+f(F)+"=$"+F+"2)*"+f(E)+")))"},
+        {sqref:C+"2:"+J+N, formula:"AND($"+J+"2<>\"\",$"+J+"2<TODAY()-180)", dxf:dxfXlsx({italico:true,cor:"808080"})}
+      ];
+    },
+    avisos(plano){
+      const conhecidos=new Set(RECI.concat(catalogo.reciclaveis||[]).map(x=>normCol(x.n)));
+      const novos=[...new Set(plano.novos.map(n=>txt(n.campos.mat)).filter(m=>m&&!conhecidos.has(normCol(m))))];
+      return novos.length?["Recicláveis: material novo, entra no catálogo da proposta com a observação de receita — "+novos.join(", ")+"."]:[];
     },
     gravar(lista){
       const antes=precos.reci||{};
       /* A grafia que já está gravada vence a digitada na planilha: "Papelão" e
          "PAPELAO" são o mesmo material, e não dois. */
+      const doCatalogo=RECI.concat(catalogo.reciclaveis||[]);
       const canon={};
-      listaReciclaveis().forEach(x=>{ canon[normCol(x.n)]=x.n; });
+      doCatalogo.forEach(x=>{ canon[normCol(x.n)]=x.n; });
       Object.keys(antes).forEach(n=>{ canon[normCol(n)]=n; });
-      const novo={};
+      const chaveIt=(mat,it)=>normCol(mat)+"|"+idPrecoReci(it);
+      const velhos=new Map();
+      Object.entries(antes).forEach(([mat,g])=>((g&&g.itens)||[]).forEach(it=>velhos.set(chaveIt(mat,it),it)));
+      const hoje=hojeLocal(), novo={}, obsDaPlanilha={};
       lista.forEach(l=>{
         const nome=canon[normCol(l.mat)]||txt(l.mat);
         if(!nome) return;
-        const g=novo[nome]||(novo[nome]={itens:[],o:""});
-        if(l.o&&!g.o) g.o=txt(l.o);      // primeira linha do material que trouxer
+        canon[normCol(nome)]=nome;
+        const g=novo[nome]||(novo[nome]={itens:[]});
+        if(txt(l.op)) (obsDaPlanilha[nome]=obsDaPlanilha[nome]||[]).push(txt(l.op));
         const it={};
-        ["r","parceiro","contato","v","u","rep"].forEach(k=>{ if(txt(l[k])) it[k]=txt(l[k]); });
-        if(it.v) g.itens.push(it);       // sem valor não é preço, é linha em branco
+        ["r","parceiro","contato","v","u","rep","oi"].forEach(k=>{ if(txt(l[k])) it[k]=txt(l[k]); });
+        if(!it.v){ if(it.oi&&!g.o) g.o=it.oi; return; }   // sem valor não é preço
+        // A data: a da planilha; se o valor mudou e a data não, é hoje
+        const velho=velhos.get(chaveIt(nome,it));
+        let em=txt(l.em);
+        if(velho){ if(Math.abs(numeroBR(velho.v)-numeroBR(it.v))>0.00001&&(!em||em===(velho.em||""))) em=hoje; }
+        else if(!em) em=hoje;
+        if(em) it.em=em;
+        g.itens.push(it);
       });
       // A lista de unidades do material é configuração, não preço: sobrevive.
       Object.entries(antes).forEach(([n,g])=>{ if(novo[n]&&g&&g.un) novo[n].un=g.un; });
-      Object.keys(novo).forEach(n=>{ if(!novo[n].itens.length&&!novo[n].o) delete novo[n]; });
-      gravarBaseAtomico(LS_PRECOS,Object.assign({},precos,{reci:novo}),
-        ()=>{ precos.reci=novo; });
+      Object.keys(novo).forEach(n=>{ if(!novo[n].itens.length&&!novo[n].o&&!novo[n].un) delete novo[n]; });
+      // Material novo entra no catálogo; a observação na proposta é do material
+      const cat=(catalogo.reciclaveis||[]).map(x=>Object.assign({},x));
+      const obsNova=Object.assign({},obsPadraoCustom);
+      Object.keys(novo).concat(Object.keys(obsDaPlanilha)).forEach(nome=>{
+        if(!doCatalogo.some(x=>x.n===nome)&&!cat.some(x=>x.n===nome)) cat.push({n:nome,o:(obsDaPlanilha[nome]||[])[0]||OBS_RECEITA});
+      });
+      Object.entries(obsDaPlanilha).forEach(([nome,vals])=>{
+        const atual=obsNaPropostaReci(nome);
+        const t=vals.find(v=>v!==atual)||atual;
+        const base=(RECI.concat(cat).find(x=>x.n===nome)||{}).o||"";
+        if(t===base) delete obsNova["reci:"+nome]; else obsNova["reci:"+nome]=t;
+      });
+      gravarBaseAtomico(LS_PRECOS,Object.assign({},precos,{reci:novo}),()=>{ precos.reci=novo; });
+      if(JSON.stringify(cat)!==JSON.stringify(catalogo.reciclaveis||[]))
+        gravarBaseAtomico(LS_CATALOGO,Object.assign({},catalogo,{reciclaveis:cat}),()=>{ catalogo.reciclaveis=cat; });
+      if(JSON.stringify(obsNova)!==JSON.stringify(obsPadraoCustom))
+        gravarBaseAtomico(LS_OBSP,obsNova,()=>{ obsPadraoCustom=obsNova; });
     }
   }]
 },
@@ -8971,7 +9170,7 @@ function alturaDasLinhas(linhas,larg,colunas){
 function abaDaParte(parte){
   const cols=parte.colunas.concat([{t:COL_EXCLUIR,k:"__excluir",tipo:"centro",larg:10}]);
   const larg=cols.map(c=>c.larg||Math.max(12,Math.ceil(c.t.length*1.1)+3));
-  const cab=cols.map(c=>({v:c.t,s:c.info?ESTILO.cabCinza:ESTILO.cabVerde}));
+  const cab=cols.map(c=>({v:c.t,s:(c.info||c.cinza)?ESTILO.cabCinza:ESTILO.cabVerde}));
   const dados=(parte.ler()||[]).slice();
   if(parte.ordenar) dados.sort(parte.ordenar);
   const linhas=[cab];
@@ -8979,7 +9178,7 @@ function abaDaParte(parte){
     const extra=Object.assign({},(n%2===1)?{fundo:COR.zebra}:{},parte.estiloLinha?parte.estiloLinha(r,n,dados):{});
     linhas.push(cols.map((c,i)=>{
       if(c.k==="__excluir") return celulaDeSaida(c,r.__excluir||"",larg,i,extra);
-      const ex=(parte.estiloCelula&&parte.estiloCelula(c,r,n,dados))||extra;
+      const ex=(parte.estiloCelula&&parte.estiloCelula(c,r,n,dados,extra))||extra;
       const v=(c.maiusculas&&typeof r[c.k]==="string")?r[c.k].toUpperCase():r[c.k];
       return celulaDeSaida(c,v,larg,i,ex);
     }));
