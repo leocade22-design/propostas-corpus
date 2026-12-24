@@ -6989,6 +6989,100 @@ function renderFrota(){
    depois. Fica em localStorage, neste aparelho — sem criptografia,
    de clientes, porque exigir a senha na hora de gerar travaria o caminho todo. */
 const LS_PROPOSTAS="corpus_propostas_v1";
+
+/* ============ ARMAZÉM: propostas e clientes no IndexedDB ============
+
+   O localStorage tem uns 5 MB por site, e era por isso que existia o corte em
+   300 propostas: passar dali enchia a cota e a gravação falhava. Com o
+   histórico da planilha de controle (mais de mil propostas) entrando, o corte
+   apagaria as antigas sem aviso. Propostas e clientes passam pro IndexedDB —
+   o mesmo banco que já guarda fotos e anotações —, que comporta centenas de
+   megabytes, e o corte sai.
+
+   O resto do app continua falando a mesma língua: armazem.getItem/setItem com
+   as mesmas chaves e o mesmo texto JSON de antes. A leitura vem da memória (o
+   banco é carregado uma vez, na partida) e a gravação vai pro banco em fila,
+   sem segurar a tela. Por isso a Carteira e o Backup completo continuam
+   levando propostas e clientes exatamente como antes, e arquivos antigos e
+   novos se entendem nos dois sentidos.
+
+   Migração: na primeira abertura, o que está no localStorage é copiado pro
+   banco, RELIDO e comparado; só depois de as duas cópias conferirem é que o
+   espaço antigo é liberado. Se o IndexedDB não estiver disponível (janela
+   anônima de alguns navegadores), o app segue no localStorage como sempre. */
+const ARMAZEM_IDB=[LS_PROPOSTAS,LS_RAPIDOS];
+const PREFIXO_ARMAZEM="base:";
+let armazemCache={}, armazemIdb=false, armazemPendente={}, armazemFila=Promise.resolve();
+const armazem={
+  noBanco(k){ return armazemIdb&&ARMAZEM_IDB.includes(k); },
+  getItem(k){ return this.noBanco(k)?(armazemCache[k]??null):localStorage.getItem(k); },
+  setItem(k,v){
+    if(!this.noBanco(k)){ localStorage.setItem(k,v); return; }
+    armazemCache[k]=String(v); gravarArmazemDepois(k);
+  },
+  removeItem(k){
+    if(!this.noBanco(k)){ localStorage.removeItem(k); return; }
+    delete armazemCache[k]; gravarArmazemDepois(k);
+  }
+};
+function gravarArmazemDepois(k){
+  armazemPendente[k]=true;
+  armazemFila=armazemFila.then(async()=>{
+    if(!armazemPendente[k]) return;          // já gravado por uma volta anterior da fila
+    armazemPendente[k]=false;
+    const v=armazemCache[k];
+    if(v===undefined) await idbApagar(PREFIXO_ARMAZEM+k);
+    else await idbSet(PREFIXO_ARMAZEM+k,v);
+  }).catch(e=>{
+    console.error("armazém: não deu pra gravar "+k,e);
+    avisar("Não deu pra salvar no armazenamento do navegador ("+(e&&e.message||e)+"). "+
+      "O que está na tela continua aqui, mas exporte a Carteira agora por segurança.");
+  });
+  conferirEspacoDepois();
+  return armazemFila;
+}
+// Quem vai recarregar a página (restauração de backup) espera a fila esvaziar.
+function armazemGravado(){ return armazemFila; }
+async function iniciarArmazem(){
+  try{
+    for(const k of ARMAZEM_IDB){
+      let v=await idbGet(PREFIXO_ARMAZEM+k);
+      /* Valor no localStorage é sempre o mais novo: no modo banco a chave de
+         lá é apagada, então se ela existe é porque esta é a primeira abertura
+         ou porque o app precisou voltar pro localStorage numa sessão. */
+      const ls=localStorage.getItem(k);
+      if(ls!==null){
+        await idbSet(PREFIXO_ARMAZEM+k,ls);
+        if(await idbGet(PREFIXO_ARMAZEM+k)!==ls) throw new Error("a cópia de "+k+" não conferiu");
+        v=ls;
+      }
+      if(typeof v==="string") armazemCache[k]=v;
+    }
+    armazemIdb=true;
+    ARMAZEM_IDB.forEach(k=>{ if(armazemCache[k]!==undefined){ try{ localStorage.removeItem(k); }catch(e){} } });
+    // Pede ao navegador pra não apagar este banco quando faltar espaço no disco
+    if(navigator.storage&&navigator.storage.persist) navigator.storage.persist().catch(()=>{});
+  }catch(e){
+    console.warn("armazém: IndexedDB indisponível, seguindo no localStorage",e);
+    armazemIdb=false; armazemCache={};
+  }
+}
+/* Perto do limite do navegador, avisa — uma vez por sessão. Nunca apaga nada. */
+let espacoAvisado=false, espacoTimer=null;
+function conferirEspacoDepois(){
+  if(espacoAvisado||espacoTimer||!(navigator.storage&&navigator.storage.estimate)) return;
+  espacoTimer=setTimeout(async()=>{
+    espacoTimer=null;
+    try{
+      const {usage,quota}=await navigator.storage.estimate();
+      if(quota&&usage/quota>0.85&&!espacoAvisado){
+        espacoAvisado=true;
+        avisar("O espaço do navegador para o app está em "+Math.round(usage/quota*100)+"%. "+
+          "Nada foi apagado. Exporte a Carteira e remova anexos grandes que não precisam ficar no app.");
+      }
+    }catch(e){}
+  },3000);
+}
 const CAMPOS_FORM=["razaoSocial","cnpj","ie","solicitante","telefone","email","enderecoUnico",
   "logradouro","bairro","uf","cep","cidade",
   "enderecoColetaUnico","logradouroColeta","bairroColeta","ufColeta","cepColeta","cidadeColeta",
@@ -7072,7 +7166,7 @@ function carregarPropostas(){
      Agora leitura ruim não destrói nada: mantém o que já estava em memória,
      grita na tela e deixa o dado no disco intacto pra poder ser recuperado. */
   try{
-    const s=localStorage.getItem(LS_PROPOSTAS);
+    const s=armazem.getItem(LS_PROPOSTAS);
     if(s){
       const lido=JSON.parse(s);
       if(Array.isArray(lido)) propostas=lido;
@@ -7088,7 +7182,7 @@ function carregarPropostas(){
 }
 function gravarPropostas(){
   try{
-    localStorage.setItem(LS_PROPOSTAS,JSON.stringify(propostas));
+    armazem.setItem(LS_PROPOSTAS,JSON.stringify(propostas));
     marcarSuja(LS_PROPOSTAS);
     return true;
   }catch(e){
@@ -7165,7 +7259,8 @@ function gravarRegistroDaProposta(extra){
   if(i>=0) propostas[i]=registro; else propostas.unshift(registro);
   propostaAtualId=registro.id;
   registrarClienteRapido();
-  if(propostas.length>300) propostas=propostas.slice(0,300);
+  // Sem corte: até a versão 2026.12 a lista era cortada em 300 e as mais
+  // antigas sumiam sem aviso. Ver ARMAZÉM.
   return registro;
 }
 // A barra só existe enquanto o que está na tela é uma proposta salva.
@@ -7566,6 +7661,8 @@ function chavesDoApp(){
     const k=localStorage.key(i);
     if(k&&k.startsWith("corpus_")&&!FORA_DO_BACKUP.includes(k)) fora.push(k);
   }
+  // Propostas e clientes moram no banco: entram no backup do mesmo jeito.
+  ARMAZEM_IDB.forEach(k=>{ if(armazem.noBanco(k)&&armazemCache[k]!==undefined&&!fora.includes(k)) fora.push(k); });
   return fora.sort();
 }
 function contarBackup(){
@@ -7786,7 +7883,7 @@ function planoVazio(p){ return !p.novos.length&&!p.mudados.length&&!p.excluir.le
 function gravarBaseAtomico(chaveLS,valor,aplicar){
   const texto=JSON.stringify(valor);
   try{
-    localStorage.setItem(chaveLS,texto);
+    armazem.setItem(chaveLS,texto);
   }catch(e){
     throw new Error("o armazenamento do navegador encheu. NADA foi alterado — "
       +"apague propostas antigas em Propostas salvas e tente de novo.");
@@ -7829,7 +7926,7 @@ const BASES_PLANILHA=[
   id:"clientes", rotulo:"Clientes", dono:"uso interno",
   dica:"Razão social, documento, contato e endereço de quem já recebeu proposta.",
   partes:[{
-    aba:"Clientes", arquivo:"clientes-corpus", teto:400, tetoNome:"clientes",
+    aba:"Clientes", arquivo:"clientes-corpus",
     rotuloChave:"CNPJ / CPF",
     colunas:[
       {t:"RAZÃO SOCIAL / NOME", k:"razaoSocial", apelidos:["RAZAO SOCIAL","NOME","CLIENTE"]},
@@ -8185,7 +8282,7 @@ const BASES_PLANILHA=[
       +"reconhece qual é pelas colunas.",
   partes:[
   {
-    aba:"Propostas", arquivo:"propostas-corpus", teto:300, tetoNome:"propostas",
+    aba:"Propostas", arquivo:"propostas-corpus",
     rotuloChave:"ID DA PROPOSTA", nome:"capa",
     colunas:[
       {t:"ID DA PROPOSTA", k:"id", exigida:true, apelidos:["ID"]},
@@ -8933,9 +9030,9 @@ function rotuloDaChave(k){
 async function pacoteDoArquivo(tipo,agora){
   const dados={};
   if(tipo==="completo"){
-    chavesDoApp().forEach(k=>{ if(!FORA_DO_ARQUIVO.includes(k)) dados[k]=localStorage.getItem(k); });
+    chavesDoApp().forEach(k=>{ if(!FORA_DO_ARQUIVO.includes(k)) dados[k]=armazem.getItem(k); });
   }else{
-    ARQUIVOS[tipo].chaves().forEach(k=>{ const v=localStorage.getItem(k); if(v!==null) dados[k]=v; });
+    ARQUIVOS[tipo].chaves().forEach(k=>{ const v=armazem.getItem(k); if(v!==null) dados[k]=v; });
   }
   if(ARQUIVOS[tipo].notas) dados[CHAVE_NOTAS]=JSON.stringify(notasCache);
   return {app:"propostas-corpus",versao:APP_VERSION,tipo,em:agora.toISOString(),
@@ -9289,6 +9386,7 @@ async function importarAbas(abas,nomeArq,st,opc){
   const deAnexos=nAnexos?(" "+nAnexos+" anexo(s) de volta às propostas."):"";
   if(deOutro){
     st.textContent=(erro?("Substituído, mas as mudanças das abas pararam em "+erro+". "):"Pronto. ")+deAnexos+" Recarregando...";
+    await armazemGravado();      // propostas e clientes precisam estar no banco antes de recarregar
     setTimeout(()=>location.reload(),erro?2500:700);
     return;
   }
@@ -9304,10 +9402,10 @@ function substituirPelaFoto(foto,comApoio){
     &&(comApoio||!FORA_DO_ARQUIVO.includes(k))&&k!==LS_APARELHO);
   const antes={};
   try{
-    chaves.forEach(k=>{ antes[k]=localStorage.getItem(k); localStorage.setItem(k,foto.dados[k]); });
+    chaves.forEach(k=>{ antes[k]=armazem.getItem(k); armazem.setItem(k,foto.dados[k]); });
   }catch(e){
     Object.entries(antes).forEach(([k,v])=>{
-      try{ if(v===null) localStorage.removeItem(k); else localStorage.setItem(k,v); }catch(_){}
+      try{ if(v===null) armazem.removeItem(k); else armazem.setItem(k,v); }catch(_){}
     });
     throw new Error("o armazenamento do navegador encheu. NADA foi alterado — libere espaço e tente de novo.");
   }
@@ -9338,6 +9436,7 @@ async function restaurarPacoteJson(pacote,st){
   try{ substituirPelaFoto(pacote,true); }
   catch(e){ st.textContent="Não deu pra restaurar: "+e.message; return; }
   st.textContent="Restaurado. Recarregando...";
+  await armazemGravado();
   setTimeout(()=>location.reload(),700);
 }
 async function juntarPropostasJson(lista,st){
@@ -11938,7 +12037,7 @@ function restaurarSnapshot(secId,i){
     {emoji:"↩️", sim:"Voltar", nao:"Cancelar"}).then(ok=>{
       if(!ok) return;
       const atual=lerLocal(sec.ls);
-      try{ localStorage.setItem(sec.ls,item.json); }catch(e){ return; }
+      try{ armazem.setItem(sec.ls,item.json); }catch(e){ return; }
       // A que estava valendo vira o novo ponto de retorno, e não some da lista.
       snapshots[secId]=[{em:Date.now(),titulo:sec.titulo,json:atual}]
         .concat((snapshots[secId]||[]).filter((_,k)=>k!==i)).slice(0,2);
@@ -11982,7 +12081,7 @@ function renderSnapshots(){
     '<button type="button" class="btn-sec btn-mini" onclick="restaurarSnapshot(\''+
     l.id+'\','+l.i+')">restaurar</button></div>').join("");
 }
-function lerLocal(ls){ try{ return localStorage.getItem(ls); }catch(e){ return null; } }
+function lerLocal(ls){ try{ return armazem.getItem(ls); }catch(e){ return null; } }
 let syncDebounce=null;
 /* As marcas de "mexi nisto e ainda não subiu" viviam só na memória. Fechar o
    app antes da subida (o debounce é de 3 segundos — dá pra fechar no meio)
@@ -12176,7 +12275,7 @@ async function sincronizarSecao(sec,remoto,agora){
        tentaria baixar de novo — ficaria dessincronizado achando que está em
        dia. Falhou: a seção continua suja, a versão não avança e a tela diz. */
     let gravou=true;
-    try{ localStorage.setItem(sec.ls,final); }
+    try{ armazem.setItem(sec.ls,final); }
     catch(e){
       gravou=false;
       console.error("sincronia: não deu pra gravar "+sec.id,e);
@@ -12399,12 +12498,12 @@ async function iniciarSync(){
 // estado — a inicialização chama carregarClientesRapidos() antes deste ponto.
 function carregarClientesRapidos(){
   try{
-    const s=localStorage.getItem(LS_RAPIDOS);
+    const s=armazem.getItem(LS_RAPIDOS);
     if(s) clientesRapidos=JSON.parse(s)||[];
   }catch(e){ clientesRapidos=[]; }
 }
 function gravarClientesRapidos(){
-  try{localStorage.setItem(LS_RAPIDOS,JSON.stringify(clientesRapidos));}catch(e){}
+  try{armazem.setItem(LS_RAPIDOS,JSON.stringify(clientesRapidos));}catch(e){}
   marcarSuja(LS_RAPIDOS);
 }
 function registrarClienteRapido(){
@@ -12422,7 +12521,6 @@ function registrarClienteRapido(){
   const i=clientesRapidos.findIndex(x=>so(x.cnpj)===doc);
   if(i>=0) clientesRapidos[i]=Object.assign(clientesRapidos[i],novo);
   else clientesRapidos.unshift(novo);
-  if(clientesRapidos.length>400) clientesRapidos=clientesRapidos.slice(0,400);
   gravarClientesRapidos();
   if(!document.getElementById("aba-carteira").hidden) listarClientes();
 }
@@ -12653,9 +12751,12 @@ if("serviceWorker" in navigator){
    antes de iniciarApp() porque a sincronia e as fotos precisam dele, e o
    rascunho restaura por último porque escreve por cima da tela já montada. */
 document.getElementById("btnCalcItem").innerHTML=ICONE_CALC;
-iniciarPasta();
-carregarPropostas();
 aplicarTema(localStorage.getItem(LS_TEMA)||"claro");
+iniciarPasta();
+// O banco das propostas carrega primeiro: tudo que vem depois lê dele.
+iniciarArmazem().then(partida);
+function partida(){
+carregarPropostas();
 iniciarApp();
 
 // Grava enquanto digita e, principalmente, na hora em que o app sai da frente —
@@ -12667,6 +12768,7 @@ document.addEventListener("visibilitychange",()=>{
 window.addEventListener("focus",conferirVirouODia);
 window.addEventListener("pagehide",salvarRascunho);
 restaurarRascunho();
+}
 
 </script>
 <div class="faixa-versao oculto" id="faixaVersao">
